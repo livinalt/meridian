@@ -1,5 +1,7 @@
+pub mod advisory;
 pub mod api;
 pub mod capital;
+pub mod custom_strategy;
 pub mod execution;
 pub mod flash_loan;
 pub mod lending;
@@ -14,6 +16,9 @@ pub mod signal;
 pub mod spot_arbitrage;
 pub mod strategy;
 
+pub use advisory::{
+    AdvisoryProvider, AdvisoryRanker, AdvisorySignal, HeuristicAdvisoryProvider, RankedOpportunity,
+};
 pub use api::{
     render_dashboard_html, AssetBalanceView, ControlPlaneError, ControlPlaneState,
     DashboardSnapshot, PortfolioRiskView,
@@ -21,6 +26,7 @@ pub use api::{
 pub use capital::{
     CapitalError, CapitalManager, CapitalReservation, PortfolioRiskPolicy, ReservationStatus,
 };
+pub use custom_strategy::{CustomStrategy, CustomStrategyRule, CustomStrategySpec};
 pub use execution::{
     ExecutionCoordinator, ExecutionError, ExecutionPolicy, ExecutionRecord, ExecutionRequest,
     ExecutionStatus, SignedTransaction, SigningPolicy, SimulationResult, StellarExecutionAdapter,

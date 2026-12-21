@@ -1,0 +1,36 @@
+[
+  {
+    "id": "my-xlm-usdc-spread",
+    "name": "My XLM/USDC Spread",
+    "version": "0.1.0",
+    "enabled": true,
+    "allowed_network": "stellar-testnet",
+    "allowed_venues": ["soroswap", "aquarius", "stellar-sdex-amm"],
+    "base_asset": "XLM",
+    "quote_asset": "USDC",
+    "estimated_gas_cost": 10,
+    "rule": {
+      "type": "spot_spread",
+      "min_spread_bps": 150,
+      "trade_amount": 5000
+    }
+  },
+  {
+    "id": "my-xlm-price-band",
+    "name": "My XLM Price Band",
+    "version": "0.1.0",
+    "enabled": true,
+    "allowed_network": "stellar-testnet",
+    "allowed_venues": ["soroswap", "stellar-sdex-amm"],
+    "base_asset": "XLM",
+    "quote_asset": "USDC",
+    "estimated_gas_cost": 5,
+    "rule": {
+      "type": "price_threshold",
+      "min_price_scaled": 80000,
+      "max_price_scaled": 180000,
+      "trade_notional": 10000,
+      "expected_edge_bps": 50
+    }
+  }
+]

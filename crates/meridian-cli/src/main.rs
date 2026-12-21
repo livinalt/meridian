@@ -9,13 +9,14 @@ use std::thread;
 use std::time::Duration;
 
 use meridian_core::{
-    AssetId, BacktestConfig, BacktestRunner, CapitalManager, ControlPlaneState,
-    ExecutionCoordinator, ExecutionError, ExecutionMode, ExecutionPolicy, ExecutionRequest,
-    FreshnessPolicy, LendingProtocolDescriptor, MarketDataSnapshot, OpportunityPipeline,
-    PipelineContext, PoolState, PortfolioRiskPolicy, ReplayBuffer, RiskPolicy, SequenceTracker,
-    SignalStrategy, SignalStrategyConfig, SignedTransaction, SigningPolicy, SourceHealth, SourceId,
-    SourceStatus, SpotArbitrageConfig, SpotArbitrageStrategy, StellarExecutionAdapter,
-    StrategyRegistry, TransactionSigner,
+    AdvisoryProvider, AdvisoryRanker, AssetId, BacktestConfig, BacktestRunner, CapitalManager,
+    ControlPlaneState, CustomStrategy, CustomStrategySpec, ExecutionCoordinator, ExecutionError,
+    ExecutionMode, ExecutionPolicy, ExecutionRequest, FreshnessPolicy, HeuristicAdvisoryProvider,
+    LendingProtocolDescriptor, MarketDataSnapshot, OpportunityPipeline, PipelineContext, PoolState,
+    PortfolioRiskPolicy, ReplayBuffer, RiskPolicy, SequenceTracker, SignalStrategy,
+    SignalStrategyConfig, SignedTransaction, SigningPolicy, SourceHealth, SourceId, SourceStatus,
+    SpotArbitrageConfig, SpotArbitrageStrategy, StellarExecutionAdapter, StrategyRegistry,
+    TransactionSigner,
 };
 
 use crate::http_server::serve_dashboard;
@@ -50,6 +51,7 @@ struct CliArgs {
     sync_balances: bool,
     allow_live_testnet: bool,
     account: Option<String>,
+    strategies_path: Option<String>,
 }
 
 impl CliArgs {
@@ -64,6 +66,7 @@ impl CliArgs {
         let mut sync_balances = false;
         let mut allow_live_testnet = false;
         let mut account: Option<String> = None;
+        let mut strategies_path: Option<String> = None;
 
         while let Some(flag) = args.next() {
             match flag.as_str() {
@@ -93,6 +96,9 @@ impl CliArgs {
                 "--account" => {
                     account = Some(args.next().ok_or("--account requires a G... public key")?);
                 }
+                "--strategies" => {
+                    strategies_path = Some(args.next().ok_or("--strategies requires a JSON path")?);
+                }
                 other => return Err(format!("unknown argument: {other}")),
             }
         }
@@ -111,6 +117,7 @@ impl CliArgs {
             sync_balances,
             allow_live_testnet,
             account,
+            strategies_path,
         })
     }
 }
@@ -136,6 +143,7 @@ fn print_usage() {
     );
     println!("  --sync-balances        Initialize CapitalManager from Horizon on-chain balances");
     println!("  --allow-live-testnet   Explicitly authorize Testnet Live submission");
+    println!("  --strategies <PATH>    Load user-defined custom strategies from a JSON file");
     println!("  --cycles <N>           Number of loop iterations (default: 3)");
     println!("  --interval <SECS>    Delay between iterations in seconds (default: 2)");
     println!("  --serve              Keep HTTP dashboard server running after/during loop");
@@ -280,6 +288,33 @@ fn run_replay(cycles: usize) {
     println!("  max_drawdown:          {}", summary.max_drawdown);
 }
 
+fn build_registry(strategies_path: Option<&str>) -> StrategyRegistry {
+    let mut registry = default_registry();
+    if let Some(path) = strategies_path {
+        let raw = std::fs::read_to_string(path).unwrap_or_else(|e| {
+            eprintln!("Failed to read custom strategies file {path}: {e}");
+            std::process::exit(2);
+        });
+        let specs: Vec<CustomStrategySpec> = serde_json::from_str(&raw).unwrap_or_else(|e| {
+            eprintln!("Invalid custom strategies JSON in {path}: {e}");
+            std::process::exit(2);
+        });
+        for spec in specs {
+            let id = spec.id.clone();
+            let custom = CustomStrategy::new(spec).unwrap_or_else(|e| {
+                eprintln!("Invalid custom strategy '{id}': {e}");
+                std::process::exit(2);
+            });
+            registry.register(Box::new(custom)).unwrap_or_else(|e| {
+                eprintln!("Failed to register custom strategy '{id}': {e}");
+                std::process::exit(2);
+            });
+            println!("Loaded custom user strategy: {id}");
+        }
+    }
+    registry
+}
+
 fn run_loop(mode: ExecutionMode, args: &CliArgs) {
     if mode == ExecutionMode::Live {
         if !args.use_testnet || !args.allow_live_testnet || args.account.is_none() {
@@ -296,7 +331,8 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
         }
     }
 
-    let registry = default_registry();
+    let registry = build_registry(args.strategies_path.as_deref());
+    let advisor = HeuristicAdvisoryProvider::default();
     let mut risk_policy = default_risk_policy();
     if mode == ExecutionMode::Live {
         risk_policy.live_enabled = true;
@@ -327,7 +363,7 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
 
     let mut cap_mgr = make_cap_mgr();
     let control = Arc::new(Mutex::new(ControlPlaneState::new(
-        default_registry(),
+        build_registry(args.strategies_path.as_deref()),
         make_cap_mgr(),
         risk_policy.clone(),
     )));
@@ -459,6 +495,9 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
             Some(&mut tracker),
         ) {
             Ok(report) => {
+                let advisory_signals = advisor.advise(&snap, &report.approved);
+                let ranked = AdvisoryRanker::rank(&report.approved, &advisory_signals);
+
                 println!(
                     "[cycle {cycle}] mode={:?} seq={} approved={} rejected={}",
                     mode,
@@ -466,9 +505,20 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
                     report.approved.len(),
                     report.rejected.len()
                 );
+                for item in &ranked {
+                    if let Some(sig) = &item.advisory {
+                        println!(
+                            "  advisory candidate={} score={:.2} anomaly={} ({})",
+                            sig.candidate_id,
+                            sig.advisory_score,
+                            sig.anomaly_detected,
+                            sig.rationale
+                        );
+                    }
+                }
 
                 if mode == ExecutionMode::Simulation || mode == ExecutionMode::Live {
-                    if let Some(top) = report.approved.first() {
+                    if let Some(top) = ranked.first().map(|r| &r.opportunity) {
                         match cap_mgr.reserve(
                             &top.candidate.id,
                             &top.candidate.strategy_id,
