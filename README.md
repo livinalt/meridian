@@ -48,9 +48,15 @@ Meridian is a modular, quantitative DeFi opportunity-analysis and execution syst
 - **Safety invariants**: Halts immediately when `kill_switch_active` is `true`; validates snapshot integrity, `SourceHealth`, `FreshnessPolicy`, and optional `SequenceTracker` before running strategies; isolates per-strategy errors; rejects spoofed `strategy_id`s and duplicate candidate IDs; enforces `evaluate_candidate` on every candidate; ranks approved opportunities deterministically by expected net profit descending.
 - **Non-goals**: No live DEX adapters, Stellar RPC/Horizon clients, flash-loan or lending integrations, capital reservations, transaction building, or signing.
 
-### Planned Sequence (Build 04+)
+### Build 04 — Spot-Arbitrage Strategy on Verified Stellar Venues
+- **Spec**: [docs/BUILD_04.md](docs/BUILD_04.md)
+- **Deliverables**:
+  - `spot_arbitrage.rs`: `SpotArbitrageConfig` (with `allowed_network`, `allowed_venues`, `allowed_assets` allowlists and `stellar_testnet_preset`), checked integer `constant_product_amount_out` AMM math, and `SpotArbitrageStrategy` (deterministic discrete ternary search for two-hop cross-venue spreads).
+- **Safety invariants**: Rejects/ignores pools outside configured network, venue, and asset allowlists; uses checked integer arithmetic (no floating-point token amounts); skips same-venue pairs by default; proposes candidates only (all execution remains gated by `OpportunityPipeline` and `RiskPolicy`).
+- **Non-goals**: No live Stellar RPC/Horizon client, Soroban contract invocation, orderbook/SDEX adapter, capital reservation, or transaction signing/submission.
+
+### Planned Sequence (Build 05+)
 See [docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md](docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md) for the full roadmap:
-4. Spot-arbitrage strategy on verified Stellar venues
 5. Flash-loan strategy after protocol feasibility verification
 6. Liquidation strategy and verified lending adapter
 7. Leveraged strategy with collateral and health-factor controls
