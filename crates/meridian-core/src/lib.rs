@@ -1,4 +1,5 @@
 pub mod capital;
+pub mod execution;
 pub mod flash_loan;
 pub mod lending;
 pub mod leverage;
@@ -14,6 +15,11 @@ pub mod strategy;
 
 pub use capital::{
     CapitalError, CapitalManager, CapitalReservation, PortfolioRiskPolicy, ReservationStatus,
+};
+pub use execution::{
+    ExecutionCoordinator, ExecutionError, ExecutionPolicy, ExecutionRecord, ExecutionRequest,
+    ExecutionStatus, SignedTransaction, SigningPolicy, SimulationResult, StellarExecutionAdapter,
+    SubmissionResult, TransactionSigner,
 };
 pub use flash_loan::{
     flash_loan_fee_ceil, FlashLoanArbitrageStrategy, FlashLoanConfig, FlashLoanFeasibilityError,

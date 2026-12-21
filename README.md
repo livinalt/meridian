@@ -92,9 +92,15 @@ Meridian is a modular, quantitative DeFi opportunity-analysis and execution syst
 - **Safety invariants**: Enforces `candidate_id` idempotency, available balance checks, total/per-asset/per-strategy exposure caps, max concurrent reservations, daily drawdown halt, and automatic TTL expiry.
 - **Non-goals**: No persistent database storage, on-chain balance synchronization, or transaction submission.
 
-### Planned Sequence (Build 10+)
+### Build 10 — Stellar Execution Adapters, Simulation, Signing Policy, and Settlement
+- **Spec**: [docs/BUILD_10.md](docs/BUILD_10.md)
+- **Deliverables**:
+  - `execution.rs`: `SigningPolicy`, `ExecutionPolicy`, `ExecutionRequest`, `SimulationResult`, `SignedTransaction`, `SubmissionResult`, `TransactionSigner`, `StellarExecutionAdapter`, and `ExecutionCoordinator`.
+- **Safety invariants**: `live_signing_enabled` defaults to `false`; requires simulation, network/contract allowlists, and fee caps; isolates private keys from core structs/logs; enforces `idempotency_key` deduplication and bounded retries; releases reserved capital on non-live or failed runs and settles `PnlKind::Realized` only on live settlement.
+- **Non-goals**: No live Stellar RPC/Horizon HTTP client, hardware-wallet/KMS driver, or dashboard UI.
+
+### Planned Sequence (Build 11+)
 See [docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md](docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md) for the full roadmap:
-10. Stellar execution adapters, simulation, signing policy and settlement
 11. API and dashboard for strategy settings, balances, risk and monitoring
 12. End-to-end testing, security review, deployment and operational runbooks
 
