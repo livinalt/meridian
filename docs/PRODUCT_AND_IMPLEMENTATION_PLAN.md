@@ -1,8 +1,8 @@
-# Omnigne — Product and Implementation Plan
+# Meridian — Product and Implementation Plan
 
 ## Product
 
-Omnigne is a modular, quantitative DeFi opportunity-analysis and execution system.
+Meridian is a modular, quantitative DeFi opportunity-analysis and execution system.
 It is designed to monitor supported markets, evaluate opportunities using deterministic
 models, apply portfolio and transaction risk controls, and—only after explicit
 configuration and security gates—execute approved strategies automatically.

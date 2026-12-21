@@ -38,7 +38,9 @@ impl MarketDataSnapshot {
             || self.sequence == 0
             || self.pools.is_empty()
         {
-            return Err(MarketDataError::InvalidSnapshot("missing source, network, sequence or pools".into()));
+            return Err(MarketDataError::InvalidSnapshot(
+                "missing source, network, sequence or pools".into(),
+            ));
         }
 
         let mut ids = std::collections::BTreeSet::new();
@@ -49,19 +51,29 @@ impl MarketDataSnapshot {
                 || pool.asset_b.trim().is_empty()
                 || pool.asset_a == pool.asset_b
             {
-                return Err(MarketDataError::InvalidSnapshot("invalid pool identity or assets".into()));
+                return Err(MarketDataError::InvalidSnapshot(
+                    "invalid pool identity or assets".into(),
+                ));
             }
             if pool.network != self.network {
-                return Err(MarketDataError::InvalidSnapshot("pool network differs from snapshot network".into()));
+                return Err(MarketDataError::InvalidSnapshot(
+                    "pool network differs from snapshot network".into(),
+                ));
             }
             if pool.reserve_a == 0 || pool.reserve_b == 0 {
-                return Err(MarketDataError::InvalidSnapshot("pool reserves must be non-zero".into()));
+                return Err(MarketDataError::InvalidSnapshot(
+                    "pool reserves must be non-zero".into(),
+                ));
             }
             if pool.fee_bps >= 10_000 {
-                return Err(MarketDataError::InvalidSnapshot("pool fee must be below 10000 bps".into()));
+                return Err(MarketDataError::InvalidSnapshot(
+                    "pool fee must be below 10000 bps".into(),
+                ));
             }
             if !ids.insert(&pool.pool_id) {
-                return Err(MarketDataError::InvalidSnapshot("duplicate pool identifier".into()));
+                return Err(MarketDataError::InvalidSnapshot(
+                    "duplicate pool identifier".into(),
+                ));
             }
         }
         Ok(())
@@ -88,9 +100,9 @@ pub struct SourceHealth {
 impl SourceHealth {
     pub fn is_usable(&self, now_unix: u64, max_age_secs: u64) -> bool {
         self.status == SourceStatus::Healthy
-            && self.last_success_at_unix.is_some_and(|t| {
-                now_unix >= t && now_unix - t <= max_age_secs
-            })
+            && self
+                .last_success_at_unix
+                .is_some_and(|t| now_unix >= t && now_unix - t <= max_age_secs)
     }
 }
 
@@ -125,7 +137,8 @@ impl SequenceTracker {
                 });
             }
         }
-        self.last_sequence.insert(snapshot.source_id.clone(), snapshot.sequence);
+        self.last_sequence
+            .insert(snapshot.source_id.clone(), snapshot.sequence);
         Ok(())
     }
 
@@ -144,9 +157,14 @@ pub struct ReplayBuffer {
 impl ReplayBuffer {
     pub fn new(capacity: usize) -> Result<Self, MarketDataError> {
         if capacity == 0 {
-            return Err(MarketDataError::InvalidConfiguration("replay capacity must be positive".into()));
+            return Err(MarketDataError::InvalidConfiguration(
+                "replay capacity must be positive".into(),
+            ));
         }
-        Ok(Self { capacity, snapshots: VecDeque::with_capacity(capacity) })
+        Ok(Self {
+            capacity,
+            snapshots: VecDeque::with_capacity(capacity),
+        })
     }
 
     pub fn push(&mut self, snapshot: MarketDataSnapshot) -> Result<(), MarketDataError> {
@@ -162,8 +180,12 @@ impl ReplayBuffer {
         self.snapshots.iter()
     }
 
-    pub fn len(&self) -> usize { self.snapshots.len() }
-    pub fn is_empty(&self) -> bool { self.snapshots.is_empty() }
+    pub fn len(&self) -> usize {
+        self.snapshots.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.snapshots.is_empty()
+    }
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -173,7 +195,11 @@ pub enum MarketDataError {
     #[error("invalid market-data configuration: {0}")]
     InvalidConfiguration(String),
     #[error("out-of-order snapshot from {source}: received {received}, last accepted {last}")]
-    OutOfOrder { source: String, received: u64, last: u64 },
+    OutOfOrder {
+        source: String,
+        received: u64,
+        last: u64,
+    },
 }
 
 #[cfg(test)]
@@ -208,27 +234,41 @@ mod tests {
     fn rejects_zero_reserve() {
         let mut value = snapshot(1, 100);
         value.pools[0].reserve_a = 0;
-        assert!(matches!(value.validate(), Err(MarketDataError::InvalidSnapshot(_))));
+        assert!(matches!(
+            value.validate(),
+            Err(MarketDataError::InvalidSnapshot(_))
+        ));
     }
 
     #[test]
     fn rejects_duplicate_pool_ids() {
         let mut value = snapshot(1, 100);
         value.pools.push(value.pools[0].clone());
-        assert!(matches!(value.validate(), Err(MarketDataError::InvalidSnapshot(_))));
+        assert!(matches!(
+            value.validate(),
+            Err(MarketDataError::InvalidSnapshot(_))
+        ));
     }
 
     #[test]
     fn rejects_out_of_order_sequence() {
         let mut tracker = SequenceTracker::default();
         assert!(tracker.accept(&snapshot(2, 100)).is_ok());
-        assert!(matches!(tracker.accept(&snapshot(2, 101)), Err(MarketDataError::OutOfOrder { .. })));
-        assert!(matches!(tracker.accept(&snapshot(1, 102)), Err(MarketDataError::OutOfOrder { .. })));
+        assert!(matches!(
+            tracker.accept(&snapshot(2, 101)),
+            Err(MarketDataError::OutOfOrder { .. })
+        ));
+        assert!(matches!(
+            tracker.accept(&snapshot(1, 102)),
+            Err(MarketDataError::OutOfOrder { .. })
+        ));
     }
 
     #[test]
     fn freshness_rejects_old_or_future_snapshots() {
-        let policy = FreshnessPolicy { max_snapshot_age_secs: 10 };
+        let policy = FreshnessPolicy {
+            max_snapshot_age_secs: 10,
+        };
         assert!(policy.accepts(&snapshot(1, 100), 110));
         assert!(!policy.accepts(&snapshot(1, 100), 111));
         assert!(!policy.accepts(&snapshot(1, 111), 110));

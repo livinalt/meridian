@@ -1,9 +1,14 @@
-use serde::{Deserialize, Serialize};
 use crate::strategy::OpportunityCandidate;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ExecutionMode { Replay, Paper, Simulation, Live }
+pub enum ExecutionMode {
+    Replay,
+    Paper,
+    Simulation,
+    Live,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RiskPolicy {
@@ -33,7 +38,8 @@ pub struct RiskContext {
     pub realized_daily_pnl: i128,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RiskRejection {
     LiveModeDisabled,
     InvalidCandidate,
@@ -54,7 +60,9 @@ pub fn evaluate_candidate(
         || candidate.strategy_id.trim().is_empty()
         || candidate.expected_gross_profit < 0
         || candidate.estimated_costs < 0
-        || candidate.confidence.is_some_and(|v| !v.is_finite() || !(0.0..=1.0).contains(&v))
+        || candidate
+            .confidence
+            .is_some_and(|v| !v.is_finite() || !(0.0..=1.0).contains(&v))
     {
         return Err(RiskRejection::InvalidCandidate);
     }

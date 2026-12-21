@@ -1,0 +1,71 @@
+# Meridian
+
+Meridian is a modular, quantitative DeFi opportunity-analysis and execution system. It monitors supported markets, evaluates opportunities using deterministic models, applies shared portfolio and transaction risk controls, and keeps live execution gated behind explicit configuration, simulation, and security checks.
+
+> [!NOTE]
+> Meridian is not a guaranteed-yield product. Returns are uncertain, strategies can lose money, and small balances may be uneconomic after fees, spreads, slippage, and failed transactions. Live mode is disabled by default.
+
+## Core Principles
+
+- **Deterministic quantitative foundation**: Strategies propose `OpportunityCandidate`s from validated market-data snapshots; they never own signing keys or execute transactions. AI output (if added later) is advisory only and cannot sign transactions or bypass risk policy.
+- **Shared risk & safety gates**: Every candidate passes centralized `RiskPolicy` evaluation, freshness/source-health checks, and kill-switch enforcement.
+- **Chain-neutral core**: The core crate (`crates/omnigne-core`) keeps strategy, market-data, risk, and pipeline contracts independent of network-specific adapters.
+- **Execution modes**: `Replay` (historical/recorded data), `Paper` (hypothetical trades), `Simulation` (network state simulation), and `Live` (off by default; requires explicit user enablement, verified adapters, policy checks, limits, monitoring, and security review).
+
+## Workspace Structure
+
+- [Cargo.toml](Cargo.toml) — Workspace manifest
+- [crates/omnigne-core](crates/omnigne-core) — Core quantitative contracts, market-data validation, risk policy, strategy registry, and opportunity pipeline
+- [docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md](docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md) — Product scope, safety requirements, and 12-stage implementation sequence
+- [docs/decisions](docs/decisions) — Architecture Decision Records (ADRs)
+
+## Builds
+
+### Build 01 — Quantitative Strategy and Risk Foundation
+- **Spec & ADR**: [docs/BUILD_01.md](docs/BUILD_01.md) | [ADR 0001](docs/decisions/0001-modular-quant-strategy-boundaries.md)
+- **Deliverables**:
+  - `strategy.rs`: `Strategy` trait, `StrategyDescriptor`, `StrategyKind`, `OpportunityCandidate`, `StrategyError`, and `StrategyRegistry`.
+  - `risk.rs`: `ExecutionMode`, `RiskPolicy`, `RiskContext`, `RiskRejection`, and deterministic `evaluate_candidate` checks.
+- **Safety invariants**: Strategies only propose candidates; every candidate must pass shared risk evaluation; live mode is never the default; stale/missing data is rejected; net expected profit must exceed configured minimum after estimated costs.
+- **Non-goals**: No live market-data integration, DEX/lending adapter, key handling, signing, transaction submission, AI model, or autonomous live trading.
+
+### Build 02 — Normalized Market Data Foundation
+- **Spec & ADR**: [docs/BUILD_02.md](docs/BUILD_02.md) | [ADR 0002](docs/decisions/0002-normalized-market-data.md)
+- **Deliverables**:
+  - `market_data.rs`: Chain-neutral `PoolState` and `MarketDataSnapshot` models with validation for identifiers, assets, non-zero reserves, fee bounds (`< 10000` bps), network consistency, and duplicate pool IDs.
+  - `SourceHealth`, `SourceStatus`, and `FreshnessPolicy` checks to treat stale or unhealthy sources as unavailable.
+  - `SequenceTracker` for monotonic per-source sequence/cursor validation (rejecting out-of-order snapshots).
+  - `ReplayBuffer` for bounded, deterministic in-memory replay workflows.
+- **Safety invariants**: Reject zero reserves, invalid fees, duplicate pool IDs, and out-of-order snapshots; preserve source identity, sequence, and observation time for auditability; replay data is never represented as realized trading results.
+- **Non-goals**: No RPC client, websocket, indexer, DEX integration, oracle integration, live execution, transaction signing, or AI model.
+
+### Build 03 — Strategy Registry and Opportunity Pipeline
+- **Spec**: [docs/BUILD_03.md](docs/BUILD_03.md)
+- **Deliverables**:
+  - Workspace `Cargo.toml`, `crates/omnigne-core/Cargo.toml`, and `model.rs` (`AssetId`, `ExecutionDomain`), wiring `Strategy::evaluate` to `MarketDataSnapshot`.
+  - Enhanced `StrategyRegistry` with non-empty `id`/`name`/`version` validation on registration, `unregister`, runtime `set_enabled` / `is_enabled` overrides, and deterministic `enabled_strategies` ordering.
+  - `pipeline.rs`: `OpportunityPipeline::evaluate`, `PipelineContext`, `PipelineReport`, `ApprovedOpportunity`, `RejectedCandidate`, `PipelineRejectionReason`, `StrategyEvaluationError`, and `PipelineError`.
+- **Safety invariants**: Halts immediately when `kill_switch_active` is `true`; validates snapshot integrity, `SourceHealth`, `FreshnessPolicy`, and optional `SequenceTracker` before running strategies; isolates per-strategy errors; rejects spoofed `strategy_id`s and duplicate candidate IDs; enforces `evaluate_candidate` on every candidate; ranks approved opportunities deterministically by expected net profit descending.
+- **Non-goals**: No live DEX adapters, Stellar RPC/Horizon clients, flash-loan or lending integrations, capital reservations, transaction building, or signing.
+
+### Planned Sequence (Build 04+)
+See [docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md](docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md) for the full roadmap:
+4. Spot-arbitrage strategy on verified Stellar venues
+5. Flash-loan strategy after protocol feasibility verification
+6. Liquidation strategy and verified lending adapter
+7. Leveraged strategy with collateral and health-factor controls
+8. Signal strategy, backtesting and paper trading
+9. Shared capital manager, reservations and portfolio risk
+10. Stellar execution adapters, simulation, signing policy and settlement
+11. API and dashboard for strategy settings, balances, risk and monitoring
+12. End-to-end testing, security review, deployment and operational runbooks
+
+## Verification
+
+Requires a Rust toolchain with a configured native linker (e.g., Visual Studio C++ Build Tools on Windows MSVC, or `x86_64-pc-windows-gnu`):
+
+```bash
+cargo fmt --all
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+```
