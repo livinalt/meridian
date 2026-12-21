@@ -85,9 +85,15 @@ Meridian is a modular, quantitative DeFi opportunity-analysis and execution syst
 - **Safety invariants**: Strictly separates `PnlKind::Paper` from `Realized` PnL; `PaperLedger` rejects `ExecutionMode::Live` reports; `BacktestRunner` enforces `SequenceTracker`, `FreshnessPolicy`, and `RiskPolicy` via `OpportunityPipeline`.
 - **Non-goals**: No ML/AI inference runtime, live order execution, capital reservations, or transaction signing/submission.
 
-### Planned Sequence (Build 09+)
+### Build 09 — Shared Capital Manager, Reservations, and Portfolio Risk
+- **Spec**: [docs/BUILD_09.md](docs/BUILD_09.md)
+- **Deliverables**:
+  - `capital.rs`: `PortfolioRiskPolicy`, `CapitalReservation`, `ReservationStatus`, `CapitalError`, and `CapitalManager` (`reserve`, `release`, `settle`, `expire_stale`).
+- **Safety invariants**: Enforces `candidate_id` idempotency, available balance checks, total/per-asset/per-strategy exposure caps, max concurrent reservations, daily drawdown halt, and automatic TTL expiry.
+- **Non-goals**: No persistent database storage, on-chain balance synchronization, or transaction submission.
+
+### Planned Sequence (Build 10+)
 See [docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md](docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md) for the full roadmap:
-9. Shared capital manager, reservations and portfolio risk
 10. Stellar execution adapters, simulation, signing policy and settlement
 11. API and dashboard for strategy settings, balances, risk and monitoring
 12. End-to-end testing, security review, deployment and operational runbooks
