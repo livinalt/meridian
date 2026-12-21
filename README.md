@@ -9,13 +9,13 @@ Meridian is a modular, quantitative DeFi opportunity-analysis and execution syst
 
 - **Deterministic quantitative foundation**: Strategies propose `OpportunityCandidate`s from validated market-data snapshots; they never own signing keys or execute transactions. AI output (if added later) is advisory only and cannot sign transactions or bypass risk policy.
 - **Shared risk & safety gates**: Every candidate passes centralized `RiskPolicy` evaluation, freshness/source-health checks, and kill-switch enforcement.
-- **Chain-neutral core**: The core crate (`crates/omnigne-core`) keeps strategy, market-data, risk, and pipeline contracts independent of network-specific adapters.
+- **Chain-neutral core**: The core crate (`crates/meridian-core`) keeps strategy, market-data, risk, and pipeline contracts independent of network-specific adapters.
 - **Execution modes**: `Replay` (historical/recorded data), `Paper` (hypothetical trades), `Simulation` (network state simulation), and `Live` (off by default; requires explicit user enablement, verified adapters, policy checks, limits, monitoring, and security review).
 
 ## Workspace Structure
 
 - [Cargo.toml](Cargo.toml) — Workspace manifest
-- [crates/omnigne-core](crates/omnigne-core) — Core quantitative contracts, market-data validation, risk policy, strategy registry, and opportunity pipeline
+- [crates/meridian-core](crates/meridian-core) — Core quantitative contracts, market-data validation, risk policy, strategy registry, and opportunity pipeline
 - [docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md](docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md) — Product scope, safety requirements, and 12-stage implementation sequence
 - [docs/decisions](docs/decisions) — Architecture Decision Records (ADRs)
 
@@ -42,7 +42,7 @@ Meridian is a modular, quantitative DeFi opportunity-analysis and execution syst
 ### Build 03 — Strategy Registry and Opportunity Pipeline
 - **Spec**: [docs/BUILD_03.md](docs/BUILD_03.md)
 - **Deliverables**:
-  - Workspace `Cargo.toml`, `crates/omnigne-core/Cargo.toml`, and `model.rs` (`AssetId`, `ExecutionDomain`), wiring `Strategy::evaluate` to `MarketDataSnapshot`.
+  - Workspace `Cargo.toml`, `crates/meridian-core/Cargo.toml`, and `model.rs` (`AssetId`, `ExecutionDomain`), wiring `Strategy::evaluate` to `MarketDataSnapshot`.
   - Enhanced `StrategyRegistry` with non-empty `id`/`name`/`version` validation on registration, `unregister`, runtime `set_enabled` / `is_enabled` overrides, and deterministic `enabled_strategies` ordering.
   - `pipeline.rs`: `OpportunityPipeline::evaluate`, `PipelineContext`, `PipelineReport`, `ApprovedOpportunity`, `RejectedCandidate`, `PipelineRejectionReason`, `StrategyEvaluationError`, and `PipelineError`.
 - **Safety invariants**: Halts immediately when `kill_switch_active` is `true`; validates snapshot integrity, `SourceHealth`, `FreshnessPolicy`, and optional `SequenceTracker` before running strategies; isolates per-strategy errors; rejects spoofed `strategy_id`s and duplicate candidate IDs; enforces `evaluate_candidate` on every candidate; ranks approved opportunities deterministically by expected net profit descending.
