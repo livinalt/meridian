@@ -1,3 +1,4 @@
+pub mod api;
 pub mod capital;
 pub mod execution;
 pub mod flash_loan;
@@ -13,6 +14,10 @@ pub mod signal;
 pub mod spot_arbitrage;
 pub mod strategy;
 
+pub use api::{
+    render_dashboard_html, AssetBalanceView, ControlPlaneError, ControlPlaneState,
+    DashboardSnapshot, PortfolioRiskView,
+};
 pub use capital::{
     CapitalError, CapitalManager, CapitalReservation, PortfolioRiskPolicy, ReservationStatus,
 };

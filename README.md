@@ -99,10 +99,20 @@ Meridian is a modular, quantitative DeFi opportunity-analysis and execution syst
 - **Safety invariants**: `live_signing_enabled` defaults to `false`; requires simulation, network/contract allowlists, and fee caps; isolates private keys from core structs/logs; enforces `idempotency_key` deduplication and bounded retries; releases reserved capital on non-live or failed runs and settles `PnlKind::Realized` only on live settlement.
 - **Non-goals**: No live Stellar RPC/Horizon HTTP client, hardware-wallet/KMS driver, or dashboard UI.
 
-### Planned Sequence (Build 11+)
-See [docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md](docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md) for the full roadmap:
-11. API and dashboard for strategy settings, balances, risk and monitoring
-12. End-to-end testing, security review, deployment and operational runbooks
+### Build 11 — API and Dashboard for Strategy Settings, Balances, Risk, and Monitoring
+- **Spec**: [docs/BUILD_11.md](docs/BUILD_11.md)
+- **Deliverables**:
+  - `api.rs`: `ControlPlaneState`, `DashboardSnapshot`, `AssetBalanceView`, `PortfolioRiskView`, `ControlPlaneError`, and `render_dashboard_html`.
+- **Safety invariants**: Defaults to `ExecutionMode::Paper`; validates risk policy updates; surfaces kill switch and execution mode in both JSON and HTML views; escapes HTML output.
+- **Non-goals**: No HTTP server/TLS binding, authentication middleware, or external frontend bundler.
+
+### Build 12 — End-to-End Testing, Security Review, Deployment, and Operational Runbooks
+- **Spec & Docs**: [docs/BUILD_12.md](docs/BUILD_12.md) | [Security Review](docs/SECURITY_REVIEW.md) | [Operational Runbooks](docs/RUNBOOK.md)
+- **Deliverables**:
+  - `crates/meridian-core/tests/e2e_pipeline.rs`: End-to-end integration tests across market data, all strategy modules, `OpportunityPipeline`, `CapitalManager`, `ExecutionCoordinator`, `BacktestRunner`, and `ControlPlaneState` dashboard rendering.
+  - `docs/SECURITY_REVIEW.md`: Safety-controls matrix and pre-live security gate checklist.
+  - `docs/RUNBOOK.md`: Incident response and staged deployment runbooks (`Replay` → `Paper` → `Simulation` → `Live`).
+- **Status**: All 12 planned core builds are implemented.
 
 ## Verification
 
