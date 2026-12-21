@@ -1,4 +1,5 @@
 mod http_server;
+mod signer;
 mod stellar_rpc;
 mod xdr;
 
@@ -46,6 +47,7 @@ struct CliArgs {
     interval_secs: u64,
     use_testnet: bool,
     serve_http: bool,
+    sync_balances: bool,
     account: Option<String>,
 }
 
@@ -58,6 +60,7 @@ impl CliArgs {
         let mut interval_secs: u64 = 2;
         let mut use_testnet = false;
         let mut serve_http = false;
+        let mut sync_balances = false;
         let mut account: Option<String> = None;
 
         while let Some(flag) = args.next() {
@@ -79,6 +82,9 @@ impl CliArgs {
                 "--serve" => {
                     serve_http = true;
                 }
+                "--sync-balances" => {
+                    sync_balances = true;
+                }
                 "--account" => {
                     account = Some(args.next().ok_or("--account requires a G... public key")?);
                 }
@@ -97,6 +103,7 @@ impl CliArgs {
             interval_secs,
             use_testnet,
             serve_http,
+            sync_balances,
             account,
         })
     }
@@ -119,6 +126,7 @@ fn print_usage() {
     println!(
         "  --account <G...>     Stellar public key for Horizon sequence & simulateTransaction"
     );
+    println!("  --sync-balances      Initialize CapitalManager from Horizon on-chain balances");
     println!("  --cycles <N>         Number of loop iterations (default: 3)");
     println!("  --interval <SECS>    Delay between iterations in seconds (default: 2)");
     println!("  --serve              Keep HTTP dashboard server running after/during loop");
@@ -266,10 +274,34 @@ fn run_replay(cycles: usize) {
 fn run_loop(mode: ExecutionMode, args: &CliArgs) {
     let registry = default_registry();
     let risk_policy = default_risk_policy();
-    let mut cap_mgr = default_capital_manager();
+    let stellar_cfg = StellarTestnetConfig::default();
+    let horizon = HorizonMarketDataClient::new(stellar_cfg.clone());
+
+    let mut initial_balances = None;
+    if args.use_testnet && args.sync_balances {
+        if let Some(acct) = &args.account {
+            match horizon.fetch_account_balances(acct) {
+                Ok(balances) => {
+                    println!("Synced on-chain balances from Horizon for {acct}");
+                    initial_balances = Some(balances);
+                }
+                Err(e) => eprintln!("Horizon balance sync failed (using defaults): {e}"),
+            }
+        }
+    }
+
+    let make_cap_mgr = || match &initial_balances {
+        Some(balances) => {
+            let policy = default_capital_manager().policy().clone();
+            CapitalManager::new(policy, balances.clone()).expect("valid synced capital manager")
+        }
+        None => default_capital_manager(),
+    };
+
+    let mut cap_mgr = make_cap_mgr();
     let control = Arc::new(Mutex::new(ControlPlaneState::new(
         default_registry(),
-        default_capital_manager(),
+        make_cap_mgr(),
         risk_policy.clone(),
     )));
 
@@ -290,12 +322,11 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
         thread::sleep(Duration::from_millis(150));
     }
 
-    let stellar_cfg = StellarTestnetConfig::default();
-    let horizon = HorizonMarketDataClient::new(stellar_cfg.clone());
     let mut soroban_exec = SorobanExecutionAdapter::new(stellar_cfg.clone());
     if let Some(acct) = &args.account {
         soroban_exec = soroban_exec.with_source_account(acct.clone());
     }
+    let _env_signer = crate::signer::EnvSecretSigner::new("MERIDIAN_STELLAR_SECRET_KEY");
 
     // Verify Soroban LendingAdapter connectivity when --testnet is enabled.
     if args.use_testnet {

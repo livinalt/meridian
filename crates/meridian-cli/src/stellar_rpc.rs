@@ -1,10 +1,12 @@
+use std::collections::BTreeMap;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use meridian_core::{
-    ExecutionError, ExecutionRequest, LendingAdapter, LendingError, LendingProtocolDescriptor,
-    LendingSnapshot, MarketDataSnapshot, PnlKind, PoolState, SignedTransaction, SimulationResult,
-    SourceHealth, SourceId, SourceStatus, StellarExecutionAdapter, SubmissionResult,
+    AssetId, ExecutionError, ExecutionRequest, LendingAdapter, LendingError,
+    LendingProtocolDescriptor, LendingSnapshot, MarketDataSnapshot, PnlKind, PoolState,
+    SignedTransaction, SimulationResult, SourceHealth, SourceId, SourceStatus,
+    StellarExecutionAdapter, SubmissionResult,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -236,6 +238,49 @@ impl HorizonMarketDataClient {
         let json = http_get_json(&url, self.config.timeout_secs)?;
         parse_account_sequence(&json)
     }
+
+    pub fn fetch_account_balances(
+        &self,
+        account_id: &str,
+    ) -> Result<BTreeMap<AssetId, u128>, String> {
+        let url = format!(
+            "{}/accounts/{}",
+            self.config.horizon_url.trim_end_matches('/'),
+            account_id.trim()
+        );
+        let json = http_get_json(&url, self.config.timeout_secs)?;
+        parse_account_balances(&json)
+    }
+}
+
+pub fn parse_account_balances(account_json: &Value) -> Result<BTreeMap<AssetId, u128>, String> {
+    let balances = account_json["balances"]
+        .as_array()
+        .ok_or_else(|| "missing balances in Horizon account response".to_string())?;
+
+    let mut map = BTreeMap::new();
+    for entry in balances {
+        let asset_type = entry["asset_type"].as_str().unwrap_or("");
+        let asset_code = if asset_type == "native" {
+            "XLM"
+        } else {
+            entry["asset_code"].as_str().unwrap_or("")
+        };
+        if asset_code.is_empty() {
+            continue;
+        }
+        let Some(amount) = entry["balance"].as_str().and_then(decimal_to_stroops) else {
+            continue;
+        };
+        let asset_id = AssetId::new(asset_code);
+        let total = map
+            .get(&asset_id)
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(amount);
+        map.insert(asset_id, total);
+    }
+    Ok(map)
 }
 
 pub fn parse_account_sequence(account_json: &Value) -> Result<i64, String> {
@@ -277,6 +322,11 @@ impl SorobanExecutionAdapter {
 
     pub fn with_source_account(mut self, account_id: impl Into<String>) -> Self {
         self.source_account = Some(account_id.into());
+        self
+    }
+
+    pub fn with_live_submit(mut self, enabled: bool) -> Self {
+        self.allow_live_submit = enabled;
         self
     }
 
@@ -425,12 +475,61 @@ impl StellarExecutionAdapter for SorobanExecutionAdapter {
     fn submit_signed(
         &self,
         _network: &str,
-        _signed: &SignedTransaction,
+        signed: &SignedTransaction,
     ) -> Result<SubmissionResult, ExecutionError> {
         if !self.allow_live_submit {
             return Err(ExecutionError::LiveSigningDisabled);
         }
-        Err(ExecutionError::LiveSigningDisabled)
+
+        let b64 = encode_base64(&signed.payload_bytes);
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "sendTransaction",
+            "params": {
+                "transaction": b64
+            }
+        });
+        let resp = http_post_json(
+            &self.config.soroban_rpc_url,
+            &body,
+            self.config.timeout_secs,
+        )
+        .map_err(ExecutionError::TransientSubmission)?;
+
+        parse_send_transaction_response(&resp, &signed.tx_hash)
+    }
+}
+
+pub fn parse_send_transaction_response(
+    resp: &Value,
+    fallback_tx_hash: &str,
+) -> Result<SubmissionResult, ExecutionError> {
+    if let Some(rpc_err) = resp["error"]["message"].as_str() {
+        return Err(ExecutionError::TransientSubmission(rpc_err.to_string()));
+    }
+    let status = resp["result"]["status"].as_str().unwrap_or("ERROR");
+    match status {
+        "PENDING" | "DUPLICATE" => {
+            let hash = resp["result"]["hash"]
+                .as_str()
+                .unwrap_or(fallback_tx_hash)
+                .to_string();
+            let ledger = resp["result"]["latestLedger"].as_u64().unwrap_or(0);
+            Ok(SubmissionResult {
+                tx_hash: hash,
+                ledger,
+                returned_amount: 0,
+                realized_pnl: 0,
+            })
+        }
+        "TRY_AGAIN_LATER" => Err(ExecutionError::TransientSubmission(
+            "soroban rpc returned TRY_AGAIN_LATER".into(),
+        )),
+        other => Err(ExecutionError::SubmissionFailed {
+            attempts: 1,
+            reason: format!("sendTransaction status {other}"),
+        }),
     }
 }
 
@@ -565,5 +664,33 @@ mod tests {
             "result": { "error": "HostError: Error(Contract, #1)" }
         });
         assert!(parse_soroban_simulate_response(&sim_err).is_err());
+    }
+
+    #[test]
+    fn parses_horizon_balances_and_send_transaction_response() {
+        let acc = serde_json::json!({
+            "balances": [
+                { "asset_type": "native", "balance": "9999.5000000" },
+                { "asset_type": "credit_alphanum4", "asset_code": "USDC", "balance": "250.0000000" }
+            ]
+        });
+        let parsed = parse_account_balances(&acc).unwrap();
+        assert_eq!(parsed.get(&AssetId::new("XLM")), Some(&99_995_000_000));
+        assert_eq!(parsed.get(&AssetId::new("USDC")), Some(&2_500_000_000));
+
+        let pending = serde_json::json!({
+            "result": { "status": "PENDING", "hash": "abc123", "latestLedger": 777 }
+        });
+        let sub = parse_send_transaction_response(&pending, "fallback").unwrap();
+        assert_eq!(sub.tx_hash, "abc123");
+        assert_eq!(sub.ledger, 777);
+
+        let retry = serde_json::json!({
+            "result": { "status": "TRY_AGAIN_LATER" }
+        });
+        assert!(matches!(
+            parse_send_transaction_response(&retry, "fallback"),
+            Err(ExecutionError::TransientSubmission(_))
+        ));
     }
 }

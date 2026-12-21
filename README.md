@@ -128,6 +128,13 @@ Meridian is a modular, quantitative DeFi opportunity-analysis and execution syst
   - `stellar_rpc.rs`: `HorizonMarketDataClient::fetch_account_sequence`, `SorobanExecutionAdapter::simulate_transaction_rpc`, and `--account <G...>` CLI support.
 - **Safety invariants**: Live signing and submission remain disabled (`ReadOnlySigner`, `allow_live_submit = false`).
 
+### Build 15 — Isolated Ed25519 Signer, `sendTransaction`, and Horizon Balance Sync
+- **Spec**: [docs/BUILD_15.md](docs/BUILD_15.md)
+- **Deliverables**:
+  - `signer.rs`: `EnvSecretSigner` (`ed25519-dalek` + `sha2` network-passphrase transaction hashing), `extract_tx_v1_body`, and `attach_signature_to_envelope`.
+  - `stellar_rpc.rs`: `HorizonMarketDataClient::fetch_account_balances`, `SorobanExecutionAdapter::submit_signed` (`sendTransaction`), and `--sync-balances` CLI flag.
+- **Safety invariants**: Secret seeds are never logged or serialized; `allow_live_submit` defaults to `false`.
+
 ## Getting Started & Running Meridian
 
 `meridian-core` is the deterministic quantitative core library (strategies, market-data validation, risk gating, capital management, execution coordinator, backtester, and control-plane dashboard renderer). It ships with in-memory/fixture adapters and full end-to-end tests; live Stellar Horizon/Soroban RPC clients, KMS/HSM signers, and an HTTP server wrapper plug into the adapter traits (`LendingAdapter`, `StellarExecutionAdapter`, `TransactionSigner`).
@@ -210,8 +217,8 @@ cargo run -p meridian-cli --locked -- paper --testnet --cycles 3 --interval 5 --
 # 4. Run Simulation-mode loop against Stellar Testnet Horizon + Soroban RPC
 cargo run -p meridian-cli --locked -- simulation --testnet --cycles 3 --interval 5 --serve --bind 127.0.0.1:8090
 
-# 4b. With a funded Stellar Testnet G... account for real sequence + simulateTransaction
-cargo run -p meridian-cli --locked -- simulation --testnet --account G... --cycles 3 --interval 5 --serve --bind 127.0.0.1:8090
+# 4b. With a funded Stellar Testnet G... account for real sequence, balance sync & simulateTransaction
+cargo run -p meridian-cli --locked -- simulation --testnet --account G... --sync-balances --cycles 3 --interval 5 --serve --bind 127.0.0.1:8090
 
 # 5. Serve only the monitoring dashboard & JSON status API
 cargo run -p meridian-cli --locked -- dashboard --bind 127.0.0.1:8080
