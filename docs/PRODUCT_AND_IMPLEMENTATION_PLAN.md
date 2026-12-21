@@ -57,17 +57,22 @@ Live mode must be off by default. A kill switch must stop new execution requests
 
 ## Implementation sequence
 
-1. Quantitative strategy contracts and risk-policy foundation.
-2. Market-data normalization, freshness and source-health checks.
-3. Strategy registry and opportunity pipeline.
-4. Spot-arbitrage strategy on verified Stellar venues.
-5. Flash-loan strategy after protocol feasibility verification.
-6. Liquidation strategy and verified lending adapter.
-7. Leveraged strategy with collateral and health-factor controls.
-8. Signal strategy, backtesting and paper trading.
-9. Shared capital manager, reservations and portfolio risk.
-10. Stellar execution adapters, simulation, signing policy and settlement.
-11. API and dashboard for strategy settings, balances, risk and monitoring.
-12. End-to-end testing, security review, deployment and operational runbooks.
+1. [x] Quantitative strategy contracts and risk-policy foundation.
+2. [x] Market-data normalization, freshness and source-health checks.
+3. [x] Strategy registry and opportunity pipeline.
+4. [x] Spot-arbitrage strategy on verified Stellar venues.
+5. [x] Flash-loan strategy after protocol feasibility verification.
+6. [x] Liquidation strategy and verified lending adapter.
+7. [x] Leveraged strategy with collateral and health-factor controls.
+8. [x] Signal strategy, backtesting and paper trading.
+9. [x] Shared capital manager, reservations and portfolio risk.
+10. [x] Stellar execution adapters, simulation, signing policy and settlement.
+11. [x] API and dashboard for strategy settings, balances, risk and monitoring.
+12. [x] End-to-end testing, security review, deployment and operational runbooks.
+13. [x] Runnable CLI (`meridian-cli`), HTTP monitoring dashboard, and Stellar Testnet Horizon/Soroban RPC read & health adapters.
+14. [ ] Stellar XDR transaction building (SDEX / Soroban) and real Soroban `simulateTransaction` integration.
+15. [ ] Isolated Ed25519 / KMS `TransactionSigner`, `sendTransaction` submission, and Horizon on-chain balance synchronization.
+16. [ ] Stellar Testnet soak testing (funded Friendbot account, end-to-end Testnet `Live` settlement, and explorer verification).
+17. [ ] Pre-Mainnet security gate signoff, optional atomic Soroban router/flash-loan contract, and Mainnet deployment.
 
 EVM and cross-chain support follow after the Stellar-first path is proven.
