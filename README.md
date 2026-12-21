@@ -113,7 +113,20 @@ Meridian is a modular, quantitative DeFi opportunity-analysis and execution syst
   - `crates/meridian-core/tests/e2e_pipeline.rs`: End-to-end integration tests across market data, all strategy modules, `OpportunityPipeline`, `CapitalManager`, `ExecutionCoordinator`, `BacktestRunner`, and `ControlPlaneState` dashboard rendering.
   - `docs/SECURITY_REVIEW.md`: Safety-controls matrix and pre-live security gate checklist.
   - `docs/RUNBOOK.md`: Incident response and staged deployment runbooks (`Replay` → `Paper` → `Simulation` → `Live`).
-- **Status**: All 12 planned core builds are implemented.
+- **Status**: Core builds 01–12 complete; CLI & Stellar Testnet integration continuing in Builds 13–14.
+
+### Build 13 — Runnable CLI, HTTP Monitoring Dashboard, and Stellar Testnet Adapters
+- **Deliverables**:
+  - `crates/meridian-cli`: `replay`, `paper`, `simulation`, and `dashboard` commands.
+  - `http_server.rs`: `std::net::TcpListener` server exposing `GET /` (HTML dashboard), `GET /api/status` (JSON `DashboardSnapshot`), `POST /api/kill-switch/on|off`, and `GET /health`.
+  - `stellar_rpc.rs`: `HorizonMarketDataClient`, `SorobanExecutionAdapter`, and `SorobanLendingAdapter` targeting Stellar Testnet.
+
+### Build 14 — Stellar XDR Transaction Building and Soroban `simulateTransaction`
+- **Spec**: [docs/BUILD_14.md](docs/BUILD_14.md)
+- **Deliverables**:
+  - `xdr.rs`: Pure-Rust Stellar XDR encoder, `decode_strkey` (CRC16-XModem), `encode_base64`, and `build_unsigned_path_payment_xdr`.
+  - `stellar_rpc.rs`: `HorizonMarketDataClient::fetch_account_sequence`, `SorobanExecutionAdapter::simulate_transaction_rpc`, and `--account <G...>` CLI support.
+- **Safety invariants**: Live signing and submission remain disabled (`ReadOnlySigner`, `allow_live_submit = false`).
 
 ## Getting Started & Running Meridian
 
@@ -195,7 +208,10 @@ cargo run -p meridian-cli --locked -- paper --cycles 5 --interval 2 --serve --bi
 cargo run -p meridian-cli --locked -- paper --testnet --cycles 3 --interval 5 --serve
 
 # 4. Run Simulation-mode loop against Stellar Testnet Horizon + Soroban RPC
-cargo run -p meridian-cli --locked -- simulation --testnet --cycles 3 --interval 5 --serve
+cargo run -p meridian-cli --locked -- simulation --testnet --cycles 3 --interval 5 --serve --bind 127.0.0.1:8090
+
+# 4b. With a funded Stellar Testnet G... account for real sequence + simulateTransaction
+cargo run -p meridian-cli --locked -- simulation --testnet --account G... --cycles 3 --interval 5 --serve --bind 127.0.0.1:8090
 
 # 5. Serve only the monitoring dashboard & JSON status API
 cargo run -p meridian-cli --locked -- dashboard --bind 127.0.0.1:8080

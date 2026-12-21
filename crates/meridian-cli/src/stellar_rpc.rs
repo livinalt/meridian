@@ -9,6 +9,10 @@ use meridian_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::xdr::{
+    build_unsigned_path_payment_xdr, decode_strkey, encode_base64, STRKEY_VERSION_ACCOUNT_ID,
+};
+
 const STROOPS_SCALE: u128 = 10_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,6 +226,25 @@ impl HorizonMarketDataClient {
 
         Ok((snapshot, health))
     }
+
+    pub fn fetch_account_sequence(&self, account_id: &str) -> Result<i64, String> {
+        let url = format!(
+            "{}/accounts/{}",
+            self.config.horizon_url.trim_end_matches('/'),
+            account_id.trim()
+        );
+        let json = http_get_json(&url, self.config.timeout_secs)?;
+        parse_account_sequence(&json)
+    }
+}
+
+pub fn parse_account_sequence(account_json: &Value) -> Result<i64, String> {
+    let seq_str = account_json["sequence"]
+        .as_str()
+        .ok_or_else(|| "missing sequence in Horizon account response".to_string())?;
+    seq_str
+        .parse::<i64>()
+        .map_err(|e| format!("invalid sequence '{seq_str}': {e}"))
 }
 
 fn normalize_horizon_asset(raw: &str) -> String {
@@ -239,6 +262,7 @@ fn normalize_horizon_asset(raw: &str) -> String {
 #[derive(Debug, Clone)]
 pub struct SorobanExecutionAdapter {
     config: StellarTestnetConfig,
+    source_account: Option<String>,
     allow_live_submit: bool,
 }
 
@@ -246,8 +270,14 @@ impl SorobanExecutionAdapter {
     pub fn new(config: StellarTestnetConfig) -> Self {
         Self {
             config,
+            source_account: None,
             allow_live_submit: false,
         }
+    }
+
+    pub fn with_source_account(mut self, account_id: impl Into<String>) -> Self {
+        self.source_account = Some(account_id.into());
+        self
     }
 
     pub fn check_rpc_health(&self) -> Result<u64, ExecutionError> {
@@ -265,6 +295,53 @@ impl SorobanExecutionAdapter {
 
         parse_soroban_health_ledger(&resp)
     }
+
+    pub fn simulate_transaction_rpc(&self, unsigned_xdr: &[u8]) -> Result<u64, ExecutionError> {
+        let b64 = encode_base64(unsigned_xdr);
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "simulateTransaction",
+            "params": {
+                "transaction": b64
+            }
+        });
+        let resp = http_post_json(
+            &self.config.soroban_rpc_url,
+            &body,
+            self.config.timeout_secs,
+        )
+        .map_err(ExecutionError::SimulationFailed)?;
+
+        parse_soroban_simulate_response(&resp)
+    }
+
+    fn resolve_source_and_sequence(&self) -> Result<([u8; 32], i64), ExecutionError> {
+        match &self.source_account {
+            Some(account_id) => {
+                let key = decode_strkey(account_id, STRKEY_VERSION_ACCOUNT_ID)
+                    .map_err(ExecutionError::SimulationFailed)?;
+                let horizon = HorizonMarketDataClient::new(self.config.clone());
+                let seq = horizon
+                    .fetch_account_sequence(account_id)
+                    .map_err(ExecutionError::SimulationFailed)?;
+                Ok((key, seq.saturating_add(1)))
+            }
+            None => Ok(([0u8; 32], 1)),
+        }
+    }
+}
+
+pub fn parse_soroban_simulate_response(resp: &Value) -> Result<u64, ExecutionError> {
+    if let Some(err_msg) = resp["result"]["error"].as_str() {
+        return Err(ExecutionError::SimulationFailed(err_msg.to_string()));
+    }
+    if let Some(rpc_err) = resp["error"]["message"].as_str() {
+        return Err(ExecutionError::SimulationFailed(rpc_err.to_string()));
+    }
+    let fee_str = resp["result"]["minResourceFee"].as_str().unwrap_or("100");
+    let min_resource_fee = fee_str.parse::<u64>().unwrap_or(100);
+    Ok(min_resource_fee)
 }
 
 pub fn parse_soroban_health_ledger(resp: &Value) -> Result<u64, ExecutionError> {
@@ -280,7 +357,37 @@ pub fn parse_soroban_health_ledger(resp: &Value) -> Result<u64, ExecutionError> 
 impl StellarExecutionAdapter for SorobanExecutionAdapter {
     fn simulate(&self, request: &ExecutionRequest) -> Result<SimulationResult, ExecutionError> {
         let latest_ledger = self.check_rpc_health()?;
-        let estimated_fee_stroops = 1_000.min(request.max_fee_stroops);
+        let (source_key, seq) = self.resolve_source_and_sequence()?;
+        let unsigned_xdr = build_unsigned_path_payment_xdr(
+            &source_key,
+            seq,
+            request.max_fee_stroops.min(u32::MAX as u64) as u32,
+            request.candidate.input_asset.as_str(),
+            1_000,
+            request.candidate.output_asset.as_str(),
+            1,
+            &request.idempotency_key,
+        );
+
+        let (estimated_fee_stroops, diagnostic) = if self.source_account.is_some() {
+            let min_resource_fee = self.simulate_transaction_rpc(&unsigned_xdr)?;
+            let total_fee = 100u64.saturating_add(min_resource_fee);
+            (
+                total_fee,
+                format!(
+                    "soroban-testnet simulateTransaction ok at ledger {latest_ledger} (minResourceFee={min_resource_fee})"
+                ),
+            )
+        } else {
+            (
+                1_000.min(request.max_fee_stroops),
+                format!(
+                    "soroban-testnet healthy at ledger {latest_ledger} (built {} XDR bytes; keyless dry-run)",
+                    unsigned_xdr.len()
+                ),
+            )
+        };
+
         let simulated_net_profit = request.candidate.expected_net_profit();
 
         Ok(SimulationResult {
@@ -288,7 +395,7 @@ impl StellarExecutionAdapter for SorobanExecutionAdapter {
             estimated_fee_stroops,
             simulated_net_profit,
             pnl_kind: PnlKind::Simulated,
-            diagnostic: Some(format!("soroban-testnet healthy at ledger {latest_ledger}")),
+            diagnostic: Some(diagnostic),
         })
     }
 
@@ -302,11 +409,17 @@ impl StellarExecutionAdapter for SorobanExecutionAdapter {
                 "cannot build XDR for failed simulation".into(),
             ));
         }
-        Ok(format!(
-            "soroban-unsigned:{}:{}:{}",
-            request.network, request.target_contract, request.idempotency_key
-        )
-        .into_bytes())
+        let (source_key, seq) = self.resolve_source_and_sequence()?;
+        Ok(build_unsigned_path_payment_xdr(
+            &source_key,
+            seq,
+            simulation.estimated_fee_stroops.min(u32::MAX as u64) as u32,
+            request.candidate.input_asset.as_str(),
+            1_000,
+            request.candidate.output_asset.as_str(),
+            1,
+            &request.idempotency_key,
+        ))
     }
 
     fn submit_signed(
@@ -432,5 +545,25 @@ mod tests {
             "result": { "status": "unhealthy" }
         });
         assert!(parse_soroban_health_ledger(&bad_resp).is_err());
+    }
+
+    #[test]
+    fn parses_horizon_account_sequence_and_simulate_transaction() {
+        let acc = serde_json::json!({ "sequence": "4567890123" });
+        assert_eq!(parse_account_sequence(&acc).unwrap(), 4_567_890_123);
+
+        let sim_ok = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "minResourceFee": "12500" }
+        });
+        assert_eq!(parse_soroban_simulate_response(&sim_ok).unwrap(), 12_500);
+
+        let sim_err = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "error": "HostError: Error(Contract, #1)" }
+        });
+        assert!(parse_soroban_simulate_response(&sim_err).is_err());
     }
 }

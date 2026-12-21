@@ -1,5 +1,6 @@
 mod http_server;
 mod stellar_rpc;
+mod xdr;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -45,6 +46,7 @@ struct CliArgs {
     interval_secs: u64,
     use_testnet: bool,
     serve_http: bool,
+    account: Option<String>,
 }
 
 impl CliArgs {
@@ -56,6 +58,7 @@ impl CliArgs {
         let mut interval_secs: u64 = 2;
         let mut use_testnet = false;
         let mut serve_http = false;
+        let mut account: Option<String> = None;
 
         while let Some(flag) = args.next() {
             match flag.as_str() {
@@ -76,6 +79,9 @@ impl CliArgs {
                 "--serve" => {
                     serve_http = true;
                 }
+                "--account" => {
+                    account = Some(args.next().ok_or("--account requires a G... public key")?);
+                }
                 other => return Err(format!("unknown argument: {other}")),
             }
         }
@@ -91,6 +97,7 @@ impl CliArgs {
             interval_secs,
             use_testnet,
             serve_http,
+            account,
         })
     }
 }
@@ -109,6 +116,9 @@ fn print_usage() {
     println!();
     println!("OPTIONS:");
     println!("  --testnet            Fetch live Stellar Testnet Horizon / Soroban RPC data");
+    println!(
+        "  --account <G...>     Stellar public key for Horizon sequence & simulateTransaction"
+    );
     println!("  --cycles <N>         Number of loop iterations (default: 3)");
     println!("  --interval <SECS>    Delay between iterations in seconds (default: 2)");
     println!("  --serve              Keep HTTP dashboard server running after/during loop");
@@ -282,7 +292,10 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
 
     let stellar_cfg = StellarTestnetConfig::default();
     let horizon = HorizonMarketDataClient::new(stellar_cfg.clone());
-    let soroban_exec = SorobanExecutionAdapter::new(stellar_cfg.clone());
+    let mut soroban_exec = SorobanExecutionAdapter::new(stellar_cfg.clone());
+    if let Some(acct) = &args.account {
+        soroban_exec = soroban_exec.with_source_account(acct.clone());
+    }
 
     // Verify Soroban LendingAdapter connectivity when --testnet is enabled.
     if args.use_testnet {
