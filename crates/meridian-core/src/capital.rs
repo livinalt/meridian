@@ -384,7 +384,7 @@ mod tests {
         let xlm = AssetId::new("XLM");
         let usdc = AssetId::new("USDC");
 
-        let r1 = mgr.reserve("cand-1", "strat-a", &xlm, 5_000, 100).unwrap();
+        let r1 = mgr.reserve("cand-1", "strat-a", &xlm, 4_500, 100).unwrap();
 
         // Duplicate candidate_id rejected
         assert!(matches!(
@@ -392,22 +392,22 @@ mod tests {
             Err(CapitalError::DuplicateReservation(_))
         ));
 
-        // Strategy cap (6_000) exceeded
+        // Strategy cap (6_000) exceeded (4_500 + 1_501 = 6_001 > 6_000)
         assert!(matches!(
-            mgr.reserve("cand-2", "strat-a", &xlm, 1_500, 101),
+            mgr.reserve("cand-2", "strat-a", &xlm, 1_501, 101),
             Err(CapitalError::StrategyExposureExceeded(_))
         ));
 
-        // Asset cap (default 5_000 for USDC) exceeded
+        // Asset cap (default 5_000 for USDC) exceeded (total 4_500 + 5_001 = 9_501 <= 10_000)
         assert!(matches!(
             mgr.reserve("cand-3", "strat-b", &usdc, 5_001, 101),
             Err(CapitalError::AssetExposureExceeded(_))
         ));
 
-        // Total exposure cap (10_000) exceeded
+        // Total exposure cap (10_000) exceeded (4_500 + 5_000 = 9_500, then +501 = 10_001)
         assert!(mgr.reserve("cand-4", "strat-b", &usdc, 5_000, 101).is_ok());
         assert!(matches!(
-            mgr.reserve("cand-5", "strat-b", &xlm, 1, 101),
+            mgr.reserve("cand-5", "strat-b", &xlm, 501, 101),
             Err(CapitalError::TotalExposureExceeded)
         ));
 

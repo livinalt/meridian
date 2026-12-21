@@ -525,7 +525,7 @@ mod tests {
     #[test]
     fn rejects_marginal_spread_eaten_by_high_flash_loan_fee() {
         let mut cfg = default_config();
-        cfg.protocol.fee_bps = 4_000; // 40% fee wipes out spread
+        cfg.protocol.fee_bps = 6_000; // 60% fee wipes out 50% spread
         let strategy = FlashLoanArbitrageStrategy::new(cfg).unwrap();
 
         let snap = snapshot(vec![

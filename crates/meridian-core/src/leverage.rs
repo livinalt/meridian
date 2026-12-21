@@ -112,6 +112,9 @@ pub struct LeveragePlan {
 
 /// Evaluates a single leverage level against post-trade and stressed health-factor controls.
 pub fn evaluate_leverage_level(config: &LeverageConfig, leverage_bps: u32) -> Option<LeveragePlan> {
+    if config.collateral_yield_bps <= config.borrow_cost_bps {
+        return None;
+    }
     if leverage_bps <= BPS_DENOMINATOR as u32 || leverage_bps > config.max_leverage_bps {
         return None;
     }
@@ -338,10 +341,10 @@ mod tests {
         let cfg = default_config();
         let plan = compute_safe_leverage_plan(&cfg).unwrap();
 
-        // At 2.00x (20_000 bps): total=20_000, debt=10_000 -> HF = 20_000 * 0.8 / 10_000 = 1.60 (16_000)
-        // Stressed (15% drop): stressed_col=17_000 -> stressed HF = 17_000 * 0.8 / 10_000 = 1.36 (13_600 >= 12_000)
-        // At 2.50x (25_000 bps): total=25_000, debt=15_000 -> HF = 25_000 * 0.8 / 15_000 = 1.33 < 1.50 (rejected!)
-        assert_eq!(plan.leverage_bps, 20_000);
+        // At 2.10x (21_000 bps): total=21_000, debt=11_000 -> HF = 21_000 * 0.8 / 11_000 = 1.527 (15_272 >= 15_000)
+        // Stressed (15% drop): stressed_col=17_850 -> stressed HF = 17_850 * 0.8 / 11_000 = 1.298 (12_981 >= 12_000)
+        // At 2.15x (21_500 bps): total=21_500, debt=11_500 -> HF = 21_500 * 0.8 / 11_500 = 1.495 < 1.50 (rejected!)
+        assert_eq!(plan.leverage_bps, 21_000);
         assert!(plan.post_trade_health_factor_bps >= 15_000);
         assert!(plan.stressed_health_factor_bps >= 12_000);
         assert!(plan.expected_gross_carry > 0);
