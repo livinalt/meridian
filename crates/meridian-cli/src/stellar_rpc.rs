@@ -126,10 +126,6 @@ impl HorizonMarketDataClient {
         }
     }
 
-    pub fn source_id(&self) -> &SourceId {
-        &self.source_id
-    }
-
     pub fn fetch_snapshot(&self) -> Result<(MarketDataSnapshot, SourceHealth), String> {
         let ledger_url = format!(
             "{}/ledgers?order=desc&limit=1",

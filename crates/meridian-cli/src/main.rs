@@ -321,7 +321,6 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
     let mut tracker = SequenceTracker::default();
 
     for cycle in 1..=args.cycles {
-        let now = current_unix_secs();
         let kill_switch_active = {
             control
                 .lock()
@@ -334,17 +333,34 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
                 Ok(pair) => pair,
                 Err(err) => {
                     eprintln!("[cycle {cycle}] Horizon fetch error: {err}");
-                    thread::sleep(Duration::from_secs(args.interval_secs));
+                    if cycle < args.cycles {
+                        thread::sleep(Duration::from_secs(args.interval_secs));
+                    }
                     continue;
                 }
             }
         } else {
-            fixture_snapshot(cycle as u64, now)
+            fixture_snapshot(cycle as u64, current_unix_secs())
         };
+
+        // Capture evaluation timestamp after the network fetch so it is never earlier
+        // than `snap.observed_at_unix` / `health.last_success_at_unix`.
+        let now = current_unix_secs().max(snap.observed_at_unix);
 
         {
             let mut guard = control.lock().expect("lock control plane");
             guard.upsert_source_health(health.clone());
+        }
+
+        if tracker.last_sequence(&snap.source_id) == Some(snap.sequence) {
+            println!(
+                "[cycle {cycle}] ledger seq {} unchanged; waiting for next ledger",
+                snap.sequence
+            );
+            if cycle < args.cycles {
+                thread::sleep(Duration::from_secs(args.interval_secs));
+            }
+            continue;
         }
 
         let ctx = PipelineContext {
