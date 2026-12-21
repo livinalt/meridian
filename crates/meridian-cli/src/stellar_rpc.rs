@@ -251,6 +251,16 @@ impl HorizonMarketDataClient {
         let json = http_get_json(&url, self.config.timeout_secs)?;
         parse_account_balances(&json)
     }
+
+    pub fn fund_testnet_account(&self, account_id: &str) -> Result<String, String> {
+        if self.config.network_label != "stellar-testnet" {
+            return Err("Friendbot funding is only allowed on stellar-testnet".into());
+        }
+        let url = format!("https://friendbot.stellar.org/?addr={}", account_id.trim());
+        let json = http_get_json(&url, self.config.timeout_secs.max(15))?;
+        let hash = json["hash"].as_str().unwrap_or("funded").to_string();
+        Ok(hash)
+    }
 }
 
 pub fn parse_account_balances(account_json: &Value) -> Result<BTreeMap<AssetId, u128>, String> {
@@ -497,7 +507,57 @@ impl StellarExecutionAdapter for SorobanExecutionAdapter {
         )
         .map_err(ExecutionError::TransientSubmission)?;
 
-        parse_send_transaction_response(&resp, &signed.tx_hash)
+        let mut sub = parse_send_transaction_response(&resp, &signed.tx_hash)?;
+        if let Ok(Some((ledger, status))) = self.poll_transaction_status(&sub.tx_hash) {
+            if status == "FAILED" {
+                return Err(ExecutionError::SubmissionFailed {
+                    attempts: 1,
+                    reason: format!(
+                        "on-chain transaction {} failed at ledger {ledger}",
+                        sub.tx_hash
+                    ),
+                });
+            }
+            sub.ledger = ledger;
+        }
+        Ok(sub)
+    }
+}
+
+impl SorobanExecutionAdapter {
+    pub fn poll_transaction_status(
+        &self,
+        tx_hash: &str,
+    ) -> Result<Option<(u64, String)>, ExecutionError> {
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "getTransaction",
+            "params": { "hash": tx_hash }
+        });
+        for _ in 0..3 {
+            let resp = http_post_json(
+                &self.config.soroban_rpc_url,
+                &body,
+                self.config.timeout_secs,
+            )
+            .map_err(ExecutionError::TransientSubmission)?;
+            if let Some(parsed) = parse_get_transaction_response(&resp) {
+                return Ok(Some(parsed));
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        Ok(None)
+    }
+}
+
+pub fn parse_get_transaction_response(resp: &Value) -> Option<(u64, String)> {
+    let status = resp["result"]["status"].as_str()?;
+    if status == "SUCCESS" || status == "FAILED" {
+        let ledger = resp["result"]["ledger"].as_u64().unwrap_or(0);
+        Some((ledger, status.to_string()))
+    } else {
+        None
     }
 }
 
@@ -692,5 +752,13 @@ mod tests {
             parse_send_transaction_response(&retry, "fallback"),
             Err(ExecutionError::TransientSubmission(_))
         ));
+
+        let tx_ok = serde_json::json!({
+            "result": { "status": "SUCCESS", "ledger": 888999 }
+        });
+        assert_eq!(
+            parse_get_transaction_response(&tx_ok),
+            Some((888_999, "SUCCESS".into()))
+        );
     }
 }

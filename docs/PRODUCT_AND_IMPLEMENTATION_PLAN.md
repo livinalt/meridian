@@ -72,7 +72,7 @@ Live mode must be off by default. A kill switch must stop new execution requests
 13. [x] Runnable CLI (`meridian-cli`), HTTP monitoring dashboard, and Stellar Testnet Horizon/Soroban RPC read & health adapters.
 14. [x] Stellar XDR transaction building (SDEX / Soroban) and real Soroban `simulateTransaction` integration.
 15. [x] Isolated Ed25519 / KMS `TransactionSigner`, `sendTransaction` submission, and Horizon on-chain balance synchronization.
-16. [ ] Stellar Testnet soak testing (funded Friendbot account, end-to-end Testnet `Live` settlement, and explorer verification).
+16. [x] Stellar Testnet soak testing (funded Friendbot account, end-to-end Testnet `Live` settlement, and explorer verification).
 17. [ ] Pre-Mainnet security gate signoff, optional atomic Soroban router/flash-loan contract, and Mainnet deployment.
 
 EVM and cross-chain support follow after the Stellar-first path is proven.

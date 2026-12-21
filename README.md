@@ -135,6 +135,12 @@ Meridian is a modular, quantitative DeFi opportunity-analysis and execution syst
   - `stellar_rpc.rs`: `HorizonMarketDataClient::fetch_account_balances`, `SorobanExecutionAdapter::submit_signed` (`sendTransaction`), and `--sync-balances` CLI flag.
 - **Safety invariants**: Secret seeds are never logged or serialized; `allow_live_submit` defaults to `false`.
 
+### Build 16 — Stellar Testnet Soak Testing and Explorer Verification
+- **Spec**: [docs/BUILD_16.md](docs/BUILD_16.md)
+- **Deliverables**:
+  - `fund-testnet` CLI subcommand (Friendbot) and `getTransaction` confirmation polling in `SorobanExecutionAdapter`.
+  - `live-testnet` CLI subcommand gated by `--testnet`, `--account <G...>`, `--allow-live-testnet`, and `MERIDIAN_STELLAR_SECRET_KEY`, printing `https://stellar.expert/explorer/testnet/tx/<hash>` for settled trades.
+
 ## Getting Started & Running Meridian
 
 `meridian-core` is the deterministic quantitative core library (strategies, market-data validation, risk gating, capital management, execution coordinator, backtester, and control-plane dashboard renderer). It ships with in-memory/fixture adapters and full end-to-end tests; live Stellar Horizon/Soroban RPC clients, KMS/HSM signers, and an HTTP server wrapper plug into the adapter traits (`LendingAdapter`, `StellarExecutionAdapter`, `TransactionSigner`).
@@ -220,8 +226,13 @@ cargo run -p meridian-cli --locked -- simulation --testnet --cycles 3 --interval
 # 4b. With a funded Stellar Testnet G... account for real sequence, balance sync & simulateTransaction
 cargo run -p meridian-cli --locked -- simulation --testnet --account G... --sync-balances --cycles 3 --interval 5 --serve --bind 127.0.0.1:8090
 
-# 5. Serve only the monitoring dashboard & JSON status API
-cargo run -p meridian-cli --locked -- dashboard --bind 127.0.0.1:8080
+# 5. Fund a Stellar Testnet account via Friendbot & run explicit Testnet Live soak
+cargo run -p meridian-cli --locked -- fund-testnet --account G...
+export MERIDIAN_STELLAR_SECRET_KEY="S..."
+cargo run -p meridian-cli --locked -- live-testnet --testnet --account G... --sync-balances --allow-live-testnet --cycles 3 --interval 5 --serve --bind 127.0.0.1:8090
+
+# 6. Serve only the monitoring dashboard & JSON status API
+cargo run -p meridian-cli --locked -- dashboard --bind 127.0.0.1:8090
 ```
 
 **HTTP Endpoints** (when `--serve` or `dashboard` is active):

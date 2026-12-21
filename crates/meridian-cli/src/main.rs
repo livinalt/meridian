@@ -48,6 +48,7 @@ struct CliArgs {
     use_testnet: bool,
     serve_http: bool,
     sync_balances: bool,
+    allow_live_testnet: bool,
     account: Option<String>,
 }
 
@@ -61,6 +62,7 @@ impl CliArgs {
         let mut use_testnet = false;
         let mut serve_http = false;
         let mut sync_balances = false;
+        let mut allow_live_testnet = false;
         let mut account: Option<String> = None;
 
         while let Some(flag) = args.next() {
@@ -85,6 +87,9 @@ impl CliArgs {
                 "--sync-balances" => {
                     sync_balances = true;
                 }
+                "--allow-live-testnet" => {
+                    allow_live_testnet = true;
+                }
                 "--account" => {
                     account = Some(args.next().ok_or("--account requires a G... public key")?);
                 }
@@ -104,6 +109,7 @@ impl CliArgs {
             use_testnet,
             serve_http,
             sync_balances,
+            allow_live_testnet,
             account,
         })
     }
@@ -118,16 +124,19 @@ fn print_usage() {
     println!("COMMANDS:");
     println!("  replay       Run deterministic backtest over ReplayBuffer");
     println!("  paper        Run Paper-mode opportunity pipeline loop");
-    println!("  simulation   Run Simulation-mode pipeline + Soroban simulation loop");
-    println!("  dashboard    Serve HTTP HTML dashboard and JSON status endpoints");
+    println!("  simulation     Run Simulation-mode pipeline + Soroban simulation loop");
+    println!("  live-testnet   Run Live-mode soak on Stellar Testnet (requires explicit flags + secret env)");
+    println!("  fund-testnet   Fund a Stellar Testnet G... account via Friendbot");
+    println!("  dashboard      Serve HTTP HTML dashboard and JSON status endpoints");
     println!();
     println!("OPTIONS:");
-    println!("  --testnet            Fetch live Stellar Testnet Horizon / Soroban RPC data");
+    println!("  --testnet              Fetch live Stellar Testnet Horizon / Soroban RPC data");
     println!(
-        "  --account <G...>     Stellar public key for Horizon sequence & simulateTransaction"
+        "  --account <G...>       Stellar public key for Horizon sequence & simulateTransaction"
     );
-    println!("  --sync-balances      Initialize CapitalManager from Horizon on-chain balances");
-    println!("  --cycles <N>         Number of loop iterations (default: 3)");
+    println!("  --sync-balances        Initialize CapitalManager from Horizon on-chain balances");
+    println!("  --allow-live-testnet   Explicitly authorize Testnet Live submission");
+    println!("  --cycles <N>           Number of loop iterations (default: 3)");
     println!("  --interval <SECS>    Delay between iterations in seconds (default: 2)");
     println!("  --serve              Keep HTTP dashboard server running after/during loop");
     println!("  --bind <HOST:PORT>   HTTP bind address (default: 127.0.0.1:8080)");
@@ -272,8 +281,26 @@ fn run_replay(cycles: usize) {
 }
 
 fn run_loop(mode: ExecutionMode, args: &CliArgs) {
+    if mode == ExecutionMode::Live {
+        if !args.use_testnet || !args.allow_live_testnet || args.account.is_none() {
+            eprintln!(
+                "live-testnet requires --testnet, --account <G...>, and --allow-live-testnet"
+            );
+            std::process::exit(2);
+        }
+        if std::env::var("MERIDIAN_STELLAR_SECRET_KEY").is_err() {
+            eprintln!(
+                "MERIDIAN_STELLAR_SECRET_KEY environment variable must be set for live-testnet"
+            );
+            std::process::exit(2);
+        }
+    }
+
     let registry = default_registry();
-    let risk_policy = default_risk_policy();
+    let mut risk_policy = default_risk_policy();
+    if mode == ExecutionMode::Live {
+        risk_policy.live_enabled = true;
+    }
     let stellar_cfg = StellarTestnetConfig::default();
     let horizon = HorizonMarketDataClient::new(stellar_cfg.clone());
 
@@ -326,7 +353,10 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
     if let Some(acct) = &args.account {
         soroban_exec = soroban_exec.with_source_account(acct.clone());
     }
-    let _env_signer = crate::signer::EnvSecretSigner::new("MERIDIAN_STELLAR_SECRET_KEY");
+    if mode == ExecutionMode::Live {
+        soroban_exec = soroban_exec.with_live_submit(true);
+    }
+    let env_signer = crate::signer::EnvSecretSigner::new("MERIDIAN_STELLAR_SECRET_KEY");
 
     // Verify Soroban LendingAdapter connectivity when --testnet is enabled.
     if args.use_testnet {
@@ -352,11 +382,13 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
 
     let exec_policy = ExecutionPolicy {
         signing: SigningPolicy {
-            live_signing_enabled: false,
+            live_signing_enabled: mode == ExecutionMode::Live,
             allowed_networks: ["stellar-testnet".into()].into_iter().collect(),
-            allowed_contracts: ["C_SOROSWAP_ROUTER".into()].into_iter().collect(),
-            max_fee_stroops: 10_000,
-            max_retries: 1,
+            allowed_contracts: ["C_SOROSWAP_ROUTER".into(), "SDEX_PATH_PAYMENT".into()]
+                .into_iter()
+                .collect(),
+            max_fee_stroops: 50_000,
+            max_retries: 2,
             require_simulation: true,
         },
         min_simulated_net_profit: 10,
@@ -435,7 +467,7 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
                     report.rejected.len()
                 );
 
-                if mode == ExecutionMode::Simulation {
+                if mode == ExecutionMode::Simulation || mode == ExecutionMode::Live {
                     if let Some(top) = report.approved.first() {
                         match cap_mgr.reserve(
                             &top.candidate.id,
@@ -446,16 +478,32 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
                         ) {
                             Ok(res) => {
                                 let req = ExecutionRequest {
-                                    idempotency_key: format!("sim-{}-{}", cycle, top.candidate.id),
+                                    idempotency_key: format!(
+                                        "{}-{}-{}",
+                                        if mode == ExecutionMode::Live {
+                                            "live"
+                                        } else {
+                                            "sim"
+                                        },
+                                        cycle,
+                                        top.candidate.id
+                                    ),
                                     reservation_id: res.reservation_id,
                                     candidate: top.candidate.clone(),
                                     network: "stellar-testnet".into(),
-                                    target_contract: "C_SOROSWAP_ROUTER".into(),
-                                    max_fee_stroops: 5_000,
-                                    mode: ExecutionMode::Simulation,
+                                    target_contract: "SDEX_PATH_PAYMENT".into(),
+                                    max_fee_stroops: 50_000,
+                                    mode,
                                     kill_switch_active,
                                 };
-                                let sim_res = if args.use_testnet {
+                                let exec_res = if mode == ExecutionMode::Live {
+                                    coordinator.execute(
+                                        req,
+                                        &soroban_exec,
+                                        &env_signer,
+                                        &mut cap_mgr,
+                                    )
+                                } else if args.use_testnet {
                                     coordinator.execute(
                                         req,
                                         &soroban_exec,
@@ -470,18 +518,25 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
                                         &mut cap_mgr,
                                     )
                                 };
-                                match sim_res {
+                                match exec_res {
                                     Ok(rec) => {
-                                        println!(
-                                            "  simulated candidate={} net_profit={}",
-                                            rec.candidate_id, rec.net_profit
-                                        );
+                                        if let Some(hash) = &rec.tx_hash {
+                                            println!(
+                                                "  settled candidate={} tx_hash={} explorer=https://stellar.expert/explorer/testnet/tx/{}",
+                                                rec.candidate_id, hash, hash
+                                            );
+                                        } else {
+                                            println!(
+                                                "  simulated candidate={} net_profit={}",
+                                                rec.candidate_id, rec.net_profit
+                                            );
+                                        }
                                         control
                                             .lock()
                                             .expect("lock control plane")
                                             .record_execution(rec);
                                     }
-                                    Err(err) => eprintln!("  simulation failed: {err}"),
+                                    Err(err) => eprintln!("  execution/simulation failed: {err}"),
                                 }
                             }
                             Err(err) => eprintln!("  capital reserve skipped: {err}"),
@@ -559,6 +614,21 @@ fn main() {
         "replay" => run_replay(args.cycles),
         "paper" => run_loop(ExecutionMode::Paper, &args),
         "simulation" => run_loop(ExecutionMode::Simulation, &args),
+        "live-testnet" => run_loop(ExecutionMode::Live, &args),
+        "fund-testnet" => {
+            let Some(acct) = &args.account else {
+                eprintln!("fund-testnet requires --account <G...>");
+                std::process::exit(2);
+            };
+            let horizon = HorizonMarketDataClient::new(StellarTestnetConfig::default());
+            match horizon.fund_testnet_account(acct) {
+                Ok(hash) => println!("Funded Testnet account {acct} (tx: {hash})"),
+                Err(err) => {
+                    eprintln!("Friendbot funding failed: {err}");
+                    std::process::exit(1);
+                }
+            }
+        }
         "dashboard" => {
             let control = Arc::new(Mutex::new(ControlPlaneState::new(
                 default_registry(),
