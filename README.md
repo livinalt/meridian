@@ -122,6 +122,26 @@ Meridian is a modular, quantitative DeFi opportunity-analysis and execution syst
 
 You need **Rust** (`1.75+` / stable) and a working native linker:
 
+- **Ubuntu / Debian**:
+  1. Install build tools and system utilities (`gcc`, `ld`, `pkg-config`, `curl`, `git`):
+     ```bash
+     sudo apt update
+     sudo apt install -y build-essential pkg-config curl git
+     ```
+  2. Install Rust via `rustup` and load it into your shell:
+     ```bash
+     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+     source "$HOME/.cargo/env"
+     ```
+  3. Ensure `rustfmt` and `clippy` components are installed:
+     ```bash
+     rustup component add rustfmt clippy
+     ```
+  4. Verify the toolchain:
+     ```bash
+     rustc --version
+     cargo --version
+     ```
 - **Windows (Recommended — MSVC)**:
   1. Install **Visual Studio Build Tools** (2019 or later) with the **Desktop development with C++** workload (includes `link.exe` and the Windows SDK).
   2. Ensure the MSVC toolchain is active:
@@ -135,24 +155,27 @@ You need **Rust** (`1.75+` / stable) and a working native linker:
      rustup toolchain install stable-x86_64-pc-windows-gnu
      rustup default stable-x86_64-pc-windows-gnu
      ```
-- **macOS / Linux**:
-  Install Xcode Command Line Tools (`xcode-select --install`) or `build-essential` (`gcc`/`clang`).
+- **macOS**:
+  Install Xcode Command Line Tools (`xcode-select --install`) and Rust via `rustup`.
 
 ### 2. Build, Format, Lint, and Run Tests
 
-From the repository root (`c:\dripps\meridian`):
+From the repository root (`cd meridian` on Ubuntu/macOS, or `c:\dripps\meridian` on Windows):
 
-```powershell
+```bash
 # 1. Check formatting
 cargo fmt --all -- --check
 
-# 2. Run Clippy across all crates, unit tests, and integration tests
+# 2. Build the workspace
+cargo build --workspace --locked
+
+# 3. Run Clippy across all crates, unit tests, and integration tests
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# 3. Run all unit tests and end-to-end integration tests
+# 4. Run all unit tests and end-to-end integration tests
 cargo test --workspace --locked
 
-# 4. Run only the end-to-end pipeline & backtest suite
+# 5. Run only the end-to-end pipeline & backtest suite
 cargo test --workspace --test e2e_pipeline -- --nocapture
 ```
 

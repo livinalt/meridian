@@ -131,7 +131,7 @@ impl SequenceTracker {
         if let Some(last) = self.last_sequence.get(&snapshot.source_id) {
             if snapshot.sequence <= *last {
                 return Err(MarketDataError::OutOfOrder {
-                    source: snapshot.source_id.0.clone(),
+                    source_id: snapshot.source_id.0.clone(),
                     received: snapshot.sequence,
                     last: *last,
                 });
@@ -194,9 +194,9 @@ pub enum MarketDataError {
     InvalidSnapshot(String),
     #[error("invalid market-data configuration: {0}")]
     InvalidConfiguration(String),
-    #[error("out-of-order snapshot from {source}: received {received}, last accepted {last}")]
+    #[error("out-of-order snapshot from {source_id}: received {received}, last accepted {last}")]
     OutOfOrder {
-        source: String,
+        source_id: String,
         received: u64,
         last: u64,
     },

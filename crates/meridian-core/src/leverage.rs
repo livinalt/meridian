@@ -161,7 +161,7 @@ pub fn evaluate_leverage_level(config: &LeverageConfig, leverage_bps: u32) -> Op
         borrowed_debt_quote: borrowed_debt,
         post_trade_health_factor_bps: post_trade_hf,
         stressed_health_factor_bps: stressed_hf,
-        expected_gross_carry,
+        expected_gross_carry: gross_carry,
     })
 }
 
