@@ -388,8 +388,10 @@ mod tests {
     #[test]
     fn rejects_negative_risk_policy_limits() {
         let mut state = setup_state();
-        let mut bad = RiskPolicy::default();
-        bad.max_trade_notional = -1;
+        let bad = RiskPolicy {
+            max_trade_notional: -1,
+            ..Default::default()
+        };
         assert!(matches!(
             state.update_risk_policy(bad),
             Err(ControlPlaneError::InvalidRequest(_))

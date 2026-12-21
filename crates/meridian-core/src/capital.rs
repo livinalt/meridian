@@ -405,10 +405,7 @@ mod tests {
         ));
 
         // Total exposure cap (10_000) exceeded
-        assert!(matches!(
-            mgr.reserve("cand-4", "strat-b", &usdc, 5_000, 101),
-            Ok(_)
-        ));
+        assert!(mgr.reserve("cand-4", "strat-b", &usdc, 5_000, 101).is_ok());
         assert!(matches!(
             mgr.reserve("cand-5", "strat-b", &xlm, 1, 101),
             Err(CapitalError::TotalExposureExceeded)

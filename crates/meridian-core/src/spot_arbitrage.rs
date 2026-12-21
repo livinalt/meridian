@@ -320,6 +320,7 @@ mod tests {
     use crate::risk::{ExecutionMode, RiskPolicy};
     use crate::strategy::StrategyRegistry;
 
+    #[allow(clippy::too_many_arguments)]
     fn pool(
         pool_id: &str,
         venue: &str,
