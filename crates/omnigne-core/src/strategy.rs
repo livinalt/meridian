@@ -1,14 +1,10 @@
 use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-
 use crate::model::{AssetId, ExecutionDomain};
 
-/// Stable identifier for a strategy implementation.
 pub type StrategyId = String;
 
-/// The strategy family. Individual strategies can be enabled independently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StrategyKind {
@@ -19,7 +15,6 @@ pub enum StrategyKind {
     SignalTrading,
 }
 
-/// Public metadata used by the registry and future API/dashboard.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StrategyDescriptor {
     pub id: StrategyId,
@@ -29,7 +24,6 @@ pub struct StrategyDescriptor {
     pub enabled: bool,
 }
 
-/// A strategy's proposed opportunity. This is an analysis result, not an order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OpportunityCandidate {
     pub id: String,
@@ -37,13 +31,9 @@ pub struct OpportunityCandidate {
     pub domain: ExecutionDomain,
     pub input_asset: AssetId,
     pub output_asset: AssetId,
-    /// Expected gross profit in the smallest unit of the chosen accounting asset.
     pub expected_gross_profit: i128,
-    /// Estimated costs in the same accounting unit.
     pub estimated_costs: i128,
-    /// Unix timestamp at which the underlying data was observed.
     pub observed_at_unix: u64,
-    /// Optional model/signal confidence in the inclusive range [0, 1].
     pub confidence: Option<f64>,
 }
 
@@ -53,11 +43,8 @@ impl OpportunityCandidate {
     }
 }
 
-/// Strategy implementations analyse snapshots and return candidates only.
-/// Signing and transaction submission are deliberately outside this trait.
 pub trait Strategy: Send + Sync {
     fn descriptor(&self) -> StrategyDescriptor;
-
     fn evaluate(
         &self,
         snapshot: &crate::model::MarketSnapshot,
@@ -78,16 +65,13 @@ pub enum StrategyError {
     DuplicateId(String),
 }
 
-/// Registry for independently managed strategy implementations.
 #[derive(Default)]
 pub struct StrategyRegistry {
     strategies: BTreeMap<StrategyId, Box<dyn Strategy>>,
 }
 
 impl StrategyRegistry {
-    pub fn new() -> Self {
-        Self::default()
-    }
+    pub fn new() -> Self { Self::default() }
 
     pub fn register(&mut self, strategy: Box<dyn Strategy>) -> Result<(), StrategyError> {
         let id = strategy.descriptor().id;
@@ -103,17 +87,9 @@ impl StrategyRegistry {
     }
 
     pub fn descriptors(&self) -> Vec<StrategyDescriptor> {
-        self.strategies
-            .values()
-            .map(|strategy| strategy.descriptor())
-            .collect()
+        self.strategies.values().map(|s| s.descriptor()).collect()
     }
 
-    pub fn len(&self) -> usize {
-        self.strategies.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.strategies.is_empty()
-    }
+    pub fn len(&self) -> usize { self.strategies.len() }
+    pub fn is_empty(&self) -> bool { self.strategies.is_empty() }
 }

@@ -12,16 +12,13 @@ Small balances may be uneconomic after fees, spreads, slippage and failed transa
 
 ## Quantitative and AI approach
 
-The quantitative engine is the decision foundation:
-- deterministic pricing and quote calculations;
-- spread and net-profit calculations;
-- statistical signals and backtesting;
-- capital allocation and exposure limits;
-- risk-adjusted strategy evaluation.
+The quantitative engine is the decision foundation: deterministic pricing and quote
+calculations, spread and net-profit calculations, statistical signals and backtesting,
+capital allocation, exposure limits and risk-adjusted strategy evaluation.
 
 An optional AI intelligence module may later rank opportunities, detect anomalies and
-generate research signals. AI output is advisory input only. It must never sign or
-submit transactions, override risk policy, or directly control user funds.
+generate research signals. AI output is advisory input only. It must never sign or submit
+transactions, override risk policy, or directly control user funds.
 
 ## Strategy modules
 
