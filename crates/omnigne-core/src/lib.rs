@@ -1,5 +1,6 @@
 pub mod flash_loan;
 pub mod lending;
+pub mod leverage;
 pub mod liquidation;
 pub mod market_data;
 pub mod model;
@@ -15,6 +16,10 @@ pub use flash_loan::{
 pub use lending::{
     InMemoryLendingAdapter, LendingAdapter, LendingError, LendingPosition,
     LendingProtocolDescriptor, LendingSnapshot,
+};
+pub use leverage::{
+    compute_safe_leverage_plan, evaluate_leverage_level, LeverageConfig, LeveragePlan,
+    LeveragedStrategy,
 };
 pub use liquidation::{compute_liquidation_bonus, LiquidationConfig, LiquidationStrategy};
 pub use market_data::{

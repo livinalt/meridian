@@ -70,9 +70,15 @@ Meridian is a modular, quantitative DeFi opportunity-analysis and execution syst
 - **Safety invariants**: Requires `audit_verified == true`; rejects stale lending snapshots/positions; caps liquidation size by `close_factor_bps`, `max_repay_value_quote`, and collateral value; proposes candidates only (`OpportunityPipeline` and `RiskPolicy` remain mandatory).
 - **Non-goals**: No live Stellar/Soroban lending RPC integration, oracle client, transaction building, or signing/submission.
 
-### Planned Sequence (Build 07+)
+### Build 07 — Leveraged Strategy with Collateral and Health-Factor Controls
+- **Spec**: [docs/BUILD_07.md](docs/BUILD_07.md)
+- **Deliverables**:
+  - `leverage.rs`: `LeverageConfig`, `LeveragePlan`, `evaluate_leverage_level`, `compute_safe_leverage_plan`, and `LeveragedStrategy`.
+- **Safety invariants**: Requires an `audit_verified` lending protocol and allowlisted assets; enforces `min_post_trade_health_factor_bps > 10_000` and `min_stressed_health_factor_bps >= 10_000` under `stress_collateral_drop_bps`; uses ceiling division for borrow costs; proposes candidates only (`OpportunityPipeline` and `RiskPolicy` remain mandatory).
+- **Non-goals**: No live borrowing/looping transactions, flash-leverage execution adapters, or autonomous deleveraging bots.
+
+### Planned Sequence (Build 08+)
 See [docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md](docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md) for the full roadmap:
-7. Leveraged strategy with collateral and health-factor controls
 8. Signal strategy, backtesting and paper trading
 9. Shared capital manager, reservations and portfolio risk
 10. Stellar execution adapters, simulation, signing policy and settlement
