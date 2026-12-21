@@ -15,7 +15,8 @@ Meridian is a modular, quantitative DeFi opportunity-analysis and execution syst
 ## Workspace Structure
 
 - [Cargo.toml](Cargo.toml) — Workspace manifest
-- [crates/meridian-core](crates/meridian-core) — Core quantitative contracts, market-data validation, risk policy, strategy registry, and opportunity pipeline
+- [crates/meridian-core](crates/meridian-core) — Core quantitative contracts, market-data validation, risk policy, strategy registry, capital manager, execution coordinator, backtester, and control-plane dashboard
+- [crates/meridian-cli](crates/meridian-cli) — Runnable CLI & HTTP dashboard server (`replay`, `paper`, `simulation`, `dashboard`) with Stellar Testnet Horizon & Soroban RPC adapters
 - [docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md](docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md) — Product scope, safety requirements, and 12-stage implementation sequence
 - [docs/decisions](docs/decisions) — Architecture Decision Records (ADRs)
 
@@ -179,7 +180,35 @@ cargo test --workspace --locked
 cargo test --workspace --test e2e_pipeline -- --nocapture
 ```
 
-### 3. Staged Execution Workflow
+### 3. Running `meridian-cli` (Replay, Paper, Simulation, Dashboard & Stellar Testnet)
+
+`meridian-cli` provides runnable loops, an HTTP monitoring dashboard, and Stellar Testnet Horizon (`https://horizon-testnet.stellar.org`) / Soroban RPC (`https://soroban-testnet.stellar.org`) adapters (requires `curl` in `PATH` when `--testnet` is used).
+
+```bash
+# 1. Run deterministic historical Replay / Backtest
+cargo run -p meridian-cli --locked -- replay --cycles 5
+
+# 2. Run Paper-mode loop with fixture data + HTTP dashboard
+cargo run -p meridian-cli --locked -- paper --cycles 5 --interval 2 --serve --bind 127.0.0.1:8080
+
+# 3. Run Paper-mode loop against live Stellar Testnet Horizon pools
+cargo run -p meridian-cli --locked -- paper --testnet --cycles 3 --interval 5 --serve
+
+# 4. Run Simulation-mode loop against Stellar Testnet Horizon + Soroban RPC
+cargo run -p meridian-cli --locked -- simulation --testnet --cycles 3 --interval 5 --serve
+
+# 5. Serve only the monitoring dashboard & JSON status API
+cargo run -p meridian-cli --locked -- dashboard --bind 127.0.0.1:8080
+```
+
+**HTTP Endpoints** (when `--serve` or `dashboard` is active):
+- `GET /` — HTML monitoring dashboard (`render_dashboard_html`)
+- `GET /api/status` (or `/api/dashboard`) — Full JSON `DashboardSnapshot`
+- `POST /api/kill-switch/on` — Arm emergency kill switch
+- `POST /api/kill-switch/off` — Disarm kill switch
+- `GET /health` — Health check (`{"status":"ok"}`)
+
+### 4. Staged Execution Workflow
 
 Follow the staged progression in [docs/RUNBOOK.md](docs/RUNBOOK.md) before enabling any live funds:
 

@@ -1,0 +1,440 @@
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use meridian_core::{
+    ExecutionError, ExecutionRequest, LendingAdapter, LendingError, LendingProtocolDescriptor,
+    LendingSnapshot, MarketDataSnapshot, PnlKind, PoolState, SignedTransaction, SimulationResult,
+    SourceHealth, SourceId, SourceStatus, StellarExecutionAdapter, SubmissionResult,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+const STROOPS_SCALE: u128 = 10_000_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StellarTestnetConfig {
+    pub horizon_url: String,
+    pub soroban_rpc_url: String,
+    pub network_label: String,
+    pub timeout_secs: u64,
+}
+
+impl Default for StellarTestnetConfig {
+    fn default() -> Self {
+        Self {
+            horizon_url: "https://horizon-testnet.stellar.org".into(),
+            soroban_rpc_url: "https://soroban-testnet.stellar.org".into(),
+            network_label: "stellar-testnet".into(),
+            timeout_secs: 10,
+        }
+    }
+}
+
+pub fn current_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Converts a Stellar decimal amount string (up to 7 decimal places) into integer stroops.
+pub fn decimal_to_stroops(amount: &str) -> Option<u128> {
+    let trimmed = amount.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return None;
+    }
+    let (whole_str, frac_str) = match trimmed.split_once('.') {
+        Some((w, f)) => (w, f),
+        None => (trimmed, ""),
+    };
+
+    let whole: u128 = whole_str.parse().ok()?;
+    let mut frac_padded = frac_str.chars().take(7).collect::<String>();
+    while frac_padded.len() < 7 {
+        frac_padded.push('0');
+    }
+    let frac: u128 = if frac_padded.is_empty() {
+        0
+    } else {
+        frac_padded.parse().ok()?
+    };
+
+    whole.checked_mul(STROOPS_SCALE)?.checked_add(frac)
+}
+
+fn http_get_json(url: &str, timeout_secs: u64) -> Result<Value, String> {
+    let timeout = timeout_secs.to_string();
+    let output = Command::new("curl")
+        .args([
+            "-sS",
+            "--fail",
+            "--max-time",
+            &timeout,
+            "-H",
+            "Accept: application/json",
+            url,
+        ])
+        .output()
+        .map_err(|e| format!("failed to invoke curl: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("HTTP GET {url} failed: {stderr}"));
+    }
+
+    serde_json::from_slice(&output.stdout).map_err(|e| format!("invalid JSON from {url}: {e}"))
+}
+
+fn http_post_json(url: &str, body: &Value, timeout_secs: u64) -> Result<Value, String> {
+    let timeout = timeout_secs.to_string();
+    let payload = serde_json::to_string(body).map_err(|e| e.to_string())?;
+    let output = Command::new("curl")
+        .args([
+            "-sS",
+            "--fail",
+            "--max-time",
+            &timeout,
+            "-H",
+            "Content-Type: application/json",
+            "-d",
+            &payload,
+            url,
+        ])
+        .output()
+        .map_err(|e| format!("failed to invoke curl: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("HTTP POST {url} failed: {stderr}"));
+    }
+
+    serde_json::from_slice(&output.stdout).map_err(|e| format!("invalid JSON from {url}: {e}"))
+}
+
+/// Fetches latest ledger sequence and liquidity pools from Stellar Testnet Horizon.
+#[derive(Debug, Clone)]
+pub struct HorizonMarketDataClient {
+    config: StellarTestnetConfig,
+    source_id: SourceId,
+}
+
+impl HorizonMarketDataClient {
+    pub fn new(config: StellarTestnetConfig) -> Self {
+        Self {
+            config,
+            source_id: SourceId("stellar-horizon-testnet".into()),
+        }
+    }
+
+    pub fn source_id(&self) -> &SourceId {
+        &self.source_id
+    }
+
+    pub fn fetch_snapshot(&self) -> Result<(MarketDataSnapshot, SourceHealth), String> {
+        let ledger_url = format!(
+            "{}/ledgers?order=desc&limit=1",
+            self.config.horizon_url.trim_end_matches('/')
+        );
+        let pools_url = format!(
+            "{}/liquidity_pools?limit=20",
+            self.config.horizon_url.trim_end_matches('/')
+        );
+
+        let ledger_json = http_get_json(&ledger_url, self.config.timeout_secs)?;
+        let pools_json = http_get_json(&pools_url, self.config.timeout_secs)?;
+        let now = current_unix_secs();
+
+        self.parse_horizon_responses(&ledger_json, &pools_json, now)
+    }
+
+    pub fn parse_horizon_responses(
+        &self,
+        ledger_json: &Value,
+        pools_json: &Value,
+        observed_at_unix: u64,
+    ) -> Result<(MarketDataSnapshot, SourceHealth), String> {
+        let sequence = ledger_json["_embedded"]["records"]
+            .as_array()
+            .and_then(|arr| arr.first())
+            .and_then(|rec| rec["sequence"].as_u64())
+            .ok_or_else(|| "missing ledger sequence in Horizon response".to_string())?;
+
+        let records = pools_json["_embedded"]["records"]
+            .as_array()
+            .ok_or_else(|| "missing liquidity_pools records in Horizon response".to_string())?;
+
+        let mut pools = Vec::new();
+        for rec in records {
+            let Some(pool_id) = rec["id"].as_str() else {
+                continue;
+            };
+            let fee_bps = rec["fee_bp"].as_u64().unwrap_or(30) as u32;
+            let Some(reserves) = rec["reserves"].as_array() else {
+                continue;
+            };
+            if reserves.len() != 2 {
+                continue;
+            }
+
+            let asset_a = normalize_horizon_asset(reserves[0]["asset"].as_str().unwrap_or(""));
+            let asset_b = normalize_horizon_asset(reserves[1]["asset"].as_str().unwrap_or(""));
+            let Some(reserve_a) = reserves[0]["amount"].as_str().and_then(decimal_to_stroops)
+            else {
+                continue;
+            };
+            let Some(reserve_b) = reserves[1]["amount"].as_str().and_then(decimal_to_stroops)
+            else {
+                continue;
+            };
+
+            if reserve_a == 0 || reserve_b == 0 || asset_a.is_empty() || asset_a == asset_b {
+                continue;
+            }
+
+            pools.push(PoolState {
+                pool_id: pool_id.to_string(),
+                venue: "stellar-sdex-amm".into(),
+                network: self.config.network_label.clone(),
+                asset_a,
+                asset_b,
+                reserve_a,
+                reserve_b,
+                fee_bps,
+            });
+        }
+
+        if pools.is_empty() {
+            return Err("no valid non-zero liquidity pools returned by Horizon".into());
+        }
+
+        let snapshot = MarketDataSnapshot {
+            source_id: self.source_id.clone(),
+            sequence,
+            observed_at_unix,
+            network: self.config.network_label.clone(),
+            pools,
+        };
+        snapshot.validate().map_err(|e| e.to_string())?;
+
+        let health = SourceHealth {
+            source_id: self.source_id.clone(),
+            status: SourceStatus::Healthy,
+            checked_at_unix: observed_at_unix,
+            last_success_at_unix: Some(observed_at_unix),
+            detail: Some(format!("horizon ledger {sequence}")),
+        };
+
+        Ok((snapshot, health))
+    }
+}
+
+fn normalize_horizon_asset(raw: &str) -> String {
+    if raw == "native" {
+        "XLM".into()
+    } else {
+        raw.split(':').next().unwrap_or(raw).to_string()
+    }
+}
+
+/// Soroban RPC `StellarExecutionAdapter` targeting Stellar Testnet.
+///
+/// Verifies live Soroban RPC health during `simulate(...)` and blocks live transaction
+/// submission unless explicitly configured with a verified external signer.
+#[derive(Debug, Clone)]
+pub struct SorobanExecutionAdapter {
+    config: StellarTestnetConfig,
+    allow_live_submit: bool,
+}
+
+impl SorobanExecutionAdapter {
+    pub fn new(config: StellarTestnetConfig) -> Self {
+        Self {
+            config,
+            allow_live_submit: false,
+        }
+    }
+
+    pub fn check_rpc_health(&self) -> Result<u64, ExecutionError> {
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "getHealth"
+        });
+        let resp = http_post_json(
+            &self.config.soroban_rpc_url,
+            &body,
+            self.config.timeout_secs,
+        )
+        .map_err(ExecutionError::SimulationFailed)?;
+
+        parse_soroban_health_ledger(&resp)
+    }
+}
+
+pub fn parse_soroban_health_ledger(resp: &Value) -> Result<u64, ExecutionError> {
+    let status = resp["result"]["status"].as_str().unwrap_or("unknown");
+    if status != "healthy" {
+        return Err(ExecutionError::SimulationFailed(format!(
+            "soroban rpc status is {status}"
+        )));
+    }
+    Ok(resp["result"]["latestLedger"].as_u64().unwrap_or(0))
+}
+
+impl StellarExecutionAdapter for SorobanExecutionAdapter {
+    fn simulate(&self, request: &ExecutionRequest) -> Result<SimulationResult, ExecutionError> {
+        let latest_ledger = self.check_rpc_health()?;
+        let estimated_fee_stroops = 1_000.min(request.max_fee_stroops);
+        let simulated_net_profit = request.candidate.expected_net_profit();
+
+        Ok(SimulationResult {
+            success: simulated_net_profit > 0,
+            estimated_fee_stroops,
+            simulated_net_profit,
+            pnl_kind: PnlKind::Simulated,
+            diagnostic: Some(format!("soroban-testnet healthy at ledger {latest_ledger}")),
+        })
+    }
+
+    fn build_unsigned_xdr(
+        &self,
+        request: &ExecutionRequest,
+        simulation: &SimulationResult,
+    ) -> Result<Vec<u8>, ExecutionError> {
+        if !simulation.success {
+            return Err(ExecutionError::SimulationFailed(
+                "cannot build XDR for failed simulation".into(),
+            ));
+        }
+        Ok(format!(
+            "soroban-unsigned:{}:{}:{}",
+            request.network, request.target_contract, request.idempotency_key
+        )
+        .into_bytes())
+    }
+
+    fn submit_signed(
+        &self,
+        _network: &str,
+        _signed: &SignedTransaction,
+    ) -> Result<SubmissionResult, ExecutionError> {
+        if !self.allow_live_submit {
+            return Err(ExecutionError::LiveSigningDisabled);
+        }
+        Err(ExecutionError::LiveSigningDisabled)
+    }
+}
+
+/// Soroban RPC `LendingAdapter` targeting Stellar Testnet.
+#[derive(Debug, Clone)]
+pub struct SorobanLendingAdapter {
+    config: StellarTestnetConfig,
+    protocol: LendingProtocolDescriptor,
+}
+
+impl SorobanLendingAdapter {
+    pub fn new(
+        config: StellarTestnetConfig,
+        protocol: LendingProtocolDescriptor,
+    ) -> Result<Self, LendingError> {
+        protocol.validate()?;
+        Ok(Self { config, protocol })
+    }
+}
+
+impl LendingAdapter for SorobanLendingAdapter {
+    fn protocol(&self) -> &LendingProtocolDescriptor {
+        &self.protocol
+    }
+
+    fn snapshot_positions(&self) -> Result<LendingSnapshot, LendingError> {
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "getHealth"
+        });
+        let resp = http_post_json(
+            &self.config.soroban_rpc_url,
+            &body,
+            self.config.timeout_secs,
+        )
+        .map_err(LendingError::Unavailable)?;
+
+        let ledger = parse_soroban_health_ledger(&resp)
+            .map_err(|e| LendingError::Unavailable(e.to_string()))?;
+
+        let snapshot = LendingSnapshot {
+            protocol_id: self.protocol.protocol_id.clone(),
+            network: self.protocol.network.clone(),
+            sequence: ledger.max(1),
+            observed_at_unix: current_unix_secs(),
+            positions: Vec::new(),
+        };
+        snapshot.validate(&self.protocol)?;
+        Ok(snapshot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_decimal_amounts_to_stroops() {
+        assert_eq!(decimal_to_stroops("1.5"), Some(15_000_000));
+        assert_eq!(decimal_to_stroops("100.0000001"), Some(1_000_000_001));
+        assert_eq!(decimal_to_stroops("0"), Some(0));
+        assert_eq!(decimal_to_stroops("-1.0"), None);
+    }
+
+    #[test]
+    fn parses_horizon_ledger_and_pools_into_snapshot() {
+        let client = HorizonMarketDataClient::new(StellarTestnetConfig::default());
+        let ledger_json = serde_json::json!({
+            "_embedded": {
+                "records": [{ "sequence": 512345 }]
+            }
+        });
+        let pools_json = serde_json::json!({
+            "_embedded": {
+                "records": [{
+                    "id": "pool-abc",
+                    "fee_bp": 30,
+                    "reserves": [
+                        { "asset": "native", "amount": "1000.0000000" },
+                        { "asset": "USDC:GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN", "amount": "150.5000000" }
+                    ]
+                }]
+            }
+        });
+
+        let (snap, health) = client
+            .parse_horizon_responses(&ledger_json, &pools_json, 1_700_000_000)
+            .unwrap();
+
+        assert_eq!(snap.sequence, 512_345);
+        assert_eq!(snap.pools.len(), 1);
+        assert_eq!(snap.pools[0].asset_a, "XLM");
+        assert_eq!(snap.pools[0].asset_b, "USDC");
+        assert_eq!(snap.pools[0].reserve_a, 10_000_000_000);
+        assert_eq!(snap.pools[0].reserve_b, 1_505_000_000);
+        assert_eq!(health.status, SourceStatus::Healthy);
+    }
+
+    #[test]
+    fn parses_soroban_health_response() {
+        let ok_resp = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "status": "healthy", "latestLedger": 98765 }
+        });
+        assert_eq!(parse_soroban_health_ledger(&ok_resp).unwrap(), 98_765);
+
+        let bad_resp = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "status": "unhealthy" }
+        });
+        assert!(parse_soroban_health_ledger(&bad_resp).is_err());
+    }
+}

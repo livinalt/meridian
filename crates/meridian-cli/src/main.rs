@@ -1,0 +1,521 @@
+mod http_server;
+mod stellar_rpc;
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use meridian_core::{
+    AssetId, BacktestConfig, BacktestRunner, CapitalManager, ControlPlaneState,
+    ExecutionCoordinator, ExecutionError, ExecutionMode, ExecutionPolicy, ExecutionRequest,
+    FreshnessPolicy, LendingProtocolDescriptor, MarketDataSnapshot, OpportunityPipeline,
+    PipelineContext, PoolState, PortfolioRiskPolicy, ReplayBuffer, RiskPolicy, SequenceTracker,
+    SignalStrategy, SignalStrategyConfig, SignedTransaction, SigningPolicy, SourceHealth, SourceId,
+    SourceStatus, SpotArbitrageConfig, SpotArbitrageStrategy, StellarExecutionAdapter,
+    StrategyRegistry, TransactionSigner,
+};
+
+use crate::http_server::serve_dashboard;
+use crate::stellar_rpc::{
+    current_unix_secs, HorizonMarketDataClient, SorobanExecutionAdapter, SorobanLendingAdapter,
+    StellarTestnetConfig,
+};
+
+struct ReadOnlySigner;
+
+impl TransactionSigner for ReadOnlySigner {
+    fn signer_id(&self) -> &str {
+        "read-only-no-key"
+    }
+
+    fn sign(
+        &self,
+        _network: &str,
+        _unsigned_xdr: &[u8],
+    ) -> Result<SignedTransaction, ExecutionError> {
+        Err(ExecutionError::LiveSigningDisabled)
+    }
+}
+
+struct CliArgs {
+    command: String,
+    bind_addr: String,
+    cycles: usize,
+    interval_secs: u64,
+    use_testnet: bool,
+    serve_http: bool,
+}
+
+impl CliArgs {
+    fn parse() -> Result<Self, String> {
+        let mut args = std::env::args().skip(1);
+        let command = args.next().unwrap_or_else(|| "help".into());
+        let mut bind_addr = "127.0.0.1:8080".to_string();
+        let mut cycles: usize = 3;
+        let mut interval_secs: u64 = 2;
+        let mut use_testnet = false;
+        let mut serve_http = false;
+
+        while let Some(flag) = args.next() {
+            match flag.as_str() {
+                "--bind" => {
+                    bind_addr = args.next().ok_or("--bind requires HOST:PORT")?;
+                }
+                "--cycles" => {
+                    let v = args.next().ok_or("--cycles requires a number")?;
+                    cycles = v.parse().map_err(|_| "invalid --cycles value")?;
+                }
+                "--interval" => {
+                    let v = args.next().ok_or("--interval requires seconds")?;
+                    interval_secs = v.parse().map_err(|_| "invalid --interval value")?;
+                }
+                "--testnet" => {
+                    use_testnet = true;
+                }
+                "--serve" => {
+                    serve_http = true;
+                }
+                other => return Err(format!("unknown argument: {other}")),
+            }
+        }
+
+        if command == "dashboard" {
+            serve_http = true;
+        }
+
+        Ok(Self {
+            command,
+            bind_addr,
+            cycles,
+            interval_secs,
+            use_testnet,
+            serve_http,
+        })
+    }
+}
+
+fn print_usage() {
+    println!("Meridian CLI");
+    println!();
+    println!("USAGE:");
+    println!("  meridian-cli <COMMAND> [OPTIONS]");
+    println!();
+    println!("COMMANDS:");
+    println!("  replay       Run deterministic backtest over ReplayBuffer");
+    println!("  paper        Run Paper-mode opportunity pipeline loop");
+    println!("  simulation   Run Simulation-mode pipeline + Soroban simulation loop");
+    println!("  dashboard    Serve HTTP HTML dashboard and JSON status endpoints");
+    println!();
+    println!("OPTIONS:");
+    println!("  --testnet            Fetch live Stellar Testnet Horizon / Soroban RPC data");
+    println!("  --cycles <N>         Number of loop iterations (default: 3)");
+    println!("  --interval <SECS>    Delay between iterations in seconds (default: 2)");
+    println!("  --serve              Keep HTTP dashboard server running after/during loop");
+    println!("  --bind <HOST:PORT>   HTTP bind address (default: 127.0.0.1:8080)");
+}
+
+fn default_registry() -> StrategyRegistry {
+    let mut registry = StrategyRegistry::new();
+
+    let spot = SpotArbitrageStrategy::new(SpotArbitrageConfig::stellar_testnet_preset(
+        "stellar-spot-arb",
+        [
+            "soroswap".into(),
+            "aquarius".into(),
+            "stellar-sdex-amm".into(),
+        ],
+        ["XLM".into(), "USDC".into()],
+        100,
+        25_000,
+        10,
+    ))
+    .expect("valid spot config");
+    registry.register(Box::new(spot)).expect("register spot");
+
+    let signal = SignalStrategy::new(SignalStrategyConfig {
+        id: "stellar-sma-signal".into(),
+        name: "Stellar SMA Signal".into(),
+        version: "0.1.0".into(),
+        enabled: true,
+        allowed_network: "stellar-testnet".into(),
+        allowed_venues: ["soroswap".into(), "stellar-sdex-amm".into()]
+            .into_iter()
+            .collect(),
+        base_asset: "XLM".into(),
+        quote_asset: "USDC".into(),
+        short_window: 2,
+        long_window: 3,
+        min_divergence_bps: 100,
+        trade_notional: 5_000,
+        estimated_gas_cost: 5,
+    })
+    .expect("valid signal config");
+    registry
+        .register(Box::new(signal))
+        .expect("register signal");
+
+    registry
+}
+
+fn default_capital_manager() -> CapitalManager {
+    let policy = PortfolioRiskPolicy {
+        max_total_exposure: 50_000,
+        default_asset_exposure: Some(25_000),
+        max_asset_exposure: BTreeMap::new(),
+        max_strategy_exposure: BTreeMap::new(),
+        max_concurrent_reservations: 5,
+        max_daily_drawdown: 2_000,
+        reservation_ttl_secs: 60,
+    };
+    let mut balances = BTreeMap::new();
+    balances.insert(AssetId::new("XLM"), 40_000);
+    balances.insert(AssetId::new("USDC"), 20_000);
+    CapitalManager::new(policy, balances).expect("valid capital manager")
+}
+
+fn default_risk_policy() -> RiskPolicy {
+    RiskPolicy {
+        max_trade_notional: 20_000,
+        min_expected_net_profit: 10,
+        max_data_age_secs: 60,
+        max_daily_loss: 2_000,
+        live_enabled: false,
+    }
+}
+
+fn fixture_snapshot(seq: u64, now_unix: u64) -> (MarketDataSnapshot, SourceHealth) {
+    let snap = MarketDataSnapshot {
+        source_id: SourceId("stellar-fixture".into()),
+        sequence: seq,
+        observed_at_unix: now_unix,
+        network: "stellar-testnet".into(),
+        pools: vec![
+            PoolState {
+                pool_id: "pool-soro".into(),
+                venue: "soroswap".into(),
+                network: "stellar-testnet".into(),
+                asset_a: "XLM".into(),
+                asset_b: "USDC".into(),
+                reserve_a: 100_000,
+                reserve_b: 10_000 + (seq as u128) * 1_000,
+                fee_bps: 30,
+            },
+            PoolState {
+                pool_id: "pool-aqua".into(),
+                venue: "aquarius".into(),
+                network: "stellar-testnet".into(),
+                asset_a: "XLM".into(),
+                asset_b: "USDC".into(),
+                reserve_a: 100_000,
+                reserve_b: 15_000,
+                fee_bps: 30,
+            },
+        ],
+    };
+    let health = SourceHealth {
+        source_id: SourceId("stellar-fixture".into()),
+        status: SourceStatus::Healthy,
+        checked_at_unix: now_unix,
+        last_success_at_unix: Some(now_unix),
+        detail: Some("deterministic fixture".into()),
+    };
+    (snap, health)
+}
+
+fn run_replay(cycles: usize) {
+    let registry = default_registry();
+    let risk_policy = default_risk_policy();
+    let mut replay = ReplayBuffer::new(cycles.max(4)).expect("valid replay buffer");
+
+    let base_ts = current_unix_secs();
+    for seq in 1..=(cycles.max(3) as u64) {
+        let (snap, _) = fixture_snapshot(seq, base_ts + seq);
+        replay.push(snap).expect("push replay snapshot");
+    }
+
+    let summary = BacktestRunner::run(
+        &registry,
+        replay.iter(),
+        &risk_policy,
+        BacktestConfig {
+            trade_notional: 5_000,
+            max_snapshot_age_secs: 60,
+        },
+    );
+
+    println!("Replay Backtest Summary:");
+    println!("  snapshots_processed:   {}", summary.snapshots_processed);
+    println!("  snapshots_rejected:    {}", summary.snapshots_rejected);
+    println!("  total_approved:        {}", summary.total_approved);
+    println!("  paper_trades_recorded: {}", summary.paper_trades_recorded);
+    println!("  total_paper_pnl:       {}", summary.total_paper_pnl);
+    println!("  max_drawdown:          {}", summary.max_drawdown);
+}
+
+fn run_loop(mode: ExecutionMode, args: &CliArgs) {
+    let registry = default_registry();
+    let risk_policy = default_risk_policy();
+    let mut cap_mgr = default_capital_manager();
+    let control = Arc::new(Mutex::new(ControlPlaneState::new(
+        default_registry(),
+        default_capital_manager(),
+        risk_policy.clone(),
+    )));
+
+    {
+        let mut guard = control.lock().expect("lock control plane");
+        guard.set_execution_mode(mode);
+    }
+
+    if args.serve_http {
+        let server_state = Arc::clone(&control);
+        let bind = args.bind_addr.clone();
+        thread::spawn(move || {
+            let assets = vec![AssetId::new("XLM"), AssetId::new("USDC")];
+            if let Err(err) = serve_dashboard(&bind, server_state, assets) {
+                eprintln!("HTTP server error: {err}");
+            }
+        });
+        thread::sleep(Duration::from_millis(150));
+    }
+
+    let stellar_cfg = StellarTestnetConfig::default();
+    let horizon = HorizonMarketDataClient::new(stellar_cfg.clone());
+    let soroban_exec = SorobanExecutionAdapter::new(stellar_cfg.clone());
+
+    // Verify Soroban LendingAdapter connectivity when --testnet is enabled.
+    if args.use_testnet {
+        let lending_protocol = LendingProtocolDescriptor {
+            protocol_id: "stellar-testnet-lending".into(),
+            network: "stellar-testnet".into(),
+            audit_verified: true,
+            allowed_debt_assets: ["USDC".into()].into_iter().collect(),
+            allowed_collateral_assets: ["XLM".into()].into_iter().collect(),
+            liquidation_bonus_bps: 500,
+            close_factor_bps: 5_000,
+        };
+        if let Ok(lending_adapter) = SorobanLendingAdapter::new(stellar_cfg, lending_protocol) {
+            match meridian_core::LendingAdapter::snapshot_positions(&lending_adapter) {
+                Ok(l_snap) => println!(
+                    "Soroban LendingAdapter connected (ledger seq {})",
+                    l_snap.sequence
+                ),
+                Err(e) => eprintln!("Soroban LendingAdapter check failed: {e}"),
+            }
+        }
+    }
+
+    let exec_policy = ExecutionPolicy {
+        signing: SigningPolicy {
+            live_signing_enabled: false,
+            allowed_networks: ["stellar-testnet".into()].into_iter().collect(),
+            allowed_contracts: ["C_SOROSWAP_ROUTER".into()].into_iter().collect(),
+            max_fee_stroops: 10_000,
+            max_retries: 1,
+            require_simulation: true,
+        },
+        min_simulated_net_profit: 10,
+    };
+    let mut coordinator = ExecutionCoordinator::new(exec_policy).expect("valid exec policy");
+    let mut tracker = SequenceTracker::default();
+
+    for cycle in 1..=args.cycles {
+        let now = current_unix_secs();
+        let kill_switch_active = {
+            control
+                .lock()
+                .expect("lock control plane")
+                .is_kill_switch_active()
+        };
+
+        let (snap, health) = if args.use_testnet {
+            match horizon.fetch_snapshot() {
+                Ok(pair) => pair,
+                Err(err) => {
+                    eprintln!("[cycle {cycle}] Horizon fetch error: {err}");
+                    thread::sleep(Duration::from_secs(args.interval_secs));
+                    continue;
+                }
+            }
+        } else {
+            fixture_snapshot(cycle as u64, now)
+        };
+
+        {
+            let mut guard = control.lock().expect("lock control plane");
+            guard.upsert_source_health(health.clone());
+        }
+
+        let ctx = PipelineContext {
+            now_unix: now,
+            mode,
+            trade_notional: 5_000,
+            realized_daily_pnl: cap_mgr.realized_daily_pnl(),
+            kill_switch_active,
+        };
+
+        match OpportunityPipeline::evaluate(
+            &registry,
+            &snap,
+            &health,
+            FreshnessPolicy {
+                max_snapshot_age_secs: 60,
+            },
+            &risk_policy,
+            ctx,
+            Some(&mut tracker),
+        ) {
+            Ok(report) => {
+                println!(
+                    "[cycle {cycle}] mode={:?} seq={} approved={} rejected={}",
+                    mode,
+                    report.sequence,
+                    report.approved.len(),
+                    report.rejected.len()
+                );
+
+                if mode == ExecutionMode::Simulation {
+                    if let Some(top) = report.approved.first() {
+                        match cap_mgr.reserve(
+                            &top.candidate.id,
+                            &top.candidate.strategy_id,
+                            &AssetId::new("XLM"),
+                            5_000,
+                            now,
+                        ) {
+                            Ok(res) => {
+                                let req = ExecutionRequest {
+                                    idempotency_key: format!("sim-{}-{}", cycle, top.candidate.id),
+                                    reservation_id: res.reservation_id,
+                                    candidate: top.candidate.clone(),
+                                    network: "stellar-testnet".into(),
+                                    target_contract: "C_SOROSWAP_ROUTER".into(),
+                                    max_fee_stroops: 5_000,
+                                    mode: ExecutionMode::Simulation,
+                                    kill_switch_active,
+                                };
+                                let sim_res = if args.use_testnet {
+                                    coordinator.execute(
+                                        req,
+                                        &soroban_exec,
+                                        &ReadOnlySigner,
+                                        &mut cap_mgr,
+                                    )
+                                } else {
+                                    coordinator.execute(
+                                        req,
+                                        &FixtureSimAdapter,
+                                        &ReadOnlySigner,
+                                        &mut cap_mgr,
+                                    )
+                                };
+                                match sim_res {
+                                    Ok(rec) => {
+                                        println!(
+                                            "  simulated candidate={} net_profit={}",
+                                            rec.candidate_id, rec.net_profit
+                                        );
+                                        control
+                                            .lock()
+                                            .expect("lock control plane")
+                                            .record_execution(rec);
+                                    }
+                                    Err(err) => eprintln!("  simulation failed: {err}"),
+                                }
+                            }
+                            Err(err) => eprintln!("  capital reserve skipped: {err}"),
+                        }
+                    }
+                }
+
+                control
+                    .lock()
+                    .expect("lock control plane")
+                    .record_pipeline_report(report);
+            }
+            Err(err) => {
+                eprintln!("[cycle {cycle}] pipeline halted/rejected: {err}");
+            }
+        }
+
+        if cycle < args.cycles {
+            thread::sleep(Duration::from_secs(args.interval_secs));
+        }
+    }
+
+    if args.serve_http {
+        println!("Loop complete. Dashboard server remains active; press Ctrl+C to exit.");
+        loop {
+            thread::sleep(Duration::from_secs(60));
+        }
+    }
+}
+
+struct FixtureSimAdapter;
+
+impl StellarExecutionAdapter for FixtureSimAdapter {
+    fn simulate(
+        &self,
+        request: &ExecutionRequest,
+    ) -> Result<meridian_core::SimulationResult, ExecutionError> {
+        Ok(meridian_core::SimulationResult {
+            success: true,
+            estimated_fee_stroops: 1_000,
+            simulated_net_profit: request.candidate.expected_net_profit(),
+            pnl_kind: meridian_core::PnlKind::Simulated,
+            diagnostic: Some("fixture simulation".into()),
+        })
+    }
+
+    fn build_unsigned_xdr(
+        &self,
+        _request: &ExecutionRequest,
+        _simulation: &meridian_core::SimulationResult,
+    ) -> Result<Vec<u8>, ExecutionError> {
+        Ok(Vec::new())
+    }
+
+    fn submit_signed(
+        &self,
+        _network: &str,
+        _signed: &SignedTransaction,
+    ) -> Result<meridian_core::SubmissionResult, ExecutionError> {
+        Err(ExecutionError::LiveSigningDisabled)
+    }
+}
+
+fn main() {
+    let args = match CliArgs::parse() {
+        Ok(args) => args,
+        Err(err) => {
+            eprintln!("Error: {err}");
+            print_usage();
+            std::process::exit(2);
+        }
+    };
+
+    match args.command.as_str() {
+        "replay" => run_replay(args.cycles),
+        "paper" => run_loop(ExecutionMode::Paper, &args),
+        "simulation" => run_loop(ExecutionMode::Simulation, &args),
+        "dashboard" => {
+            let control = Arc::new(Mutex::new(ControlPlaneState::new(
+                default_registry(),
+                default_capital_manager(),
+                default_risk_policy(),
+            )));
+            let assets = vec![AssetId::new("XLM"), AssetId::new("USDC")];
+            if let Err(err) = serve_dashboard(&args.bind_addr, control, assets) {
+                eprintln!("Failed to bind dashboard HTTP server: {err}");
+                std::process::exit(1);
+            }
+        }
+        "help" | "--help" | "-h" => print_usage(),
+        other => {
+            eprintln!("Unknown command: {other}");
+            print_usage();
+            std::process::exit(2);
+        }
+    }
+}
