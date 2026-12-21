@@ -62,9 +62,16 @@ Meridian is a modular, quantitative DeFi opportunity-analysis and execution syst
 - **Safety invariants**: Rejects protocols unless both `audit_verified` and `atomic_callback_verified` are `true`; enforces per-asset borrow caps and network/asset/venue allowlists; uses conservative ceiling-division for flash-loan fees; proposes candidates only (`OpportunityPipeline` and `RiskPolicy` remain mandatory).
 - **Non-goals**: No live flash-loan contract calls, Soroban/EVM callback adapters, transaction building, or signing/submission.
 
-### Planned Sequence (Build 06+)
+### Build 06 — Liquidation Strategy and Verified Lending Adapter
+- **Spec**: [docs/BUILD_06.md](docs/BUILD_06.md)
+- **Deliverables**:
+  - `lending.rs`: `LendingProtocolDescriptor`, `LendingPosition` (`health_factor_bps`, `is_liquidatable`), `LendingSnapshot`, `LendingAdapter` trait, and `InMemoryLendingAdapter`.
+  - `liquidation.rs`: `LiquidationConfig`, `LiquidationStrategy`, and `compute_liquidation_bonus`.
+- **Safety invariants**: Requires `audit_verified == true`; rejects stale lending snapshots/positions; caps liquidation size by `close_factor_bps`, `max_repay_value_quote`, and collateral value; proposes candidates only (`OpportunityPipeline` and `RiskPolicy` remain mandatory).
+- **Non-goals**: No live Stellar/Soroban lending RPC integration, oracle client, transaction building, or signing/submission.
+
+### Planned Sequence (Build 07+)
 See [docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md](docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md) for the full roadmap:
-6. Liquidation strategy and verified lending adapter
 7. Leveraged strategy with collateral and health-factor controls
 8. Signal strategy, backtesting and paper trading
 9. Shared capital manager, reservations and portfolio risk
