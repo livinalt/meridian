@@ -77,9 +77,16 @@ Meridian is a modular, quantitative DeFi opportunity-analysis and execution syst
 - **Safety invariants**: Requires an `audit_verified` lending protocol and allowlisted assets; enforces `min_post_trade_health_factor_bps > 10_000` and `min_stressed_health_factor_bps >= 10_000` under `stress_collateral_drop_bps`; uses ceiling division for borrow costs; proposes candidates only (`OpportunityPipeline` and `RiskPolicy` remain mandatory).
 - **Non-goals**: No live borrowing/looping transactions, flash-leverage execution adapters, or autonomous deleveraging bots.
 
-### Planned Sequence (Build 08+)
+### Build 08 — Signal Strategy, Backtesting, and Paper Trading
+- **Spec**: [docs/BUILD_08.md](docs/BUILD_08.md)
+- **Deliverables**:
+  - `signal.rs`: `SignalStrategyConfig` and `SignalStrategy` (`StrategyKind::SignalTrading`) using bounded integer moving-average crossover signals.
+  - `paper_trading.rs`: `PnlKind`, `PaperTrade`, `PaperLedger`, `BacktestConfig`, `BacktestSummary`, and `BacktestRunner`.
+- **Safety invariants**: Strictly separates `PnlKind::Paper` from `Realized` PnL; `PaperLedger` rejects `ExecutionMode::Live` reports; `BacktestRunner` enforces `SequenceTracker`, `FreshnessPolicy`, and `RiskPolicy` via `OpportunityPipeline`.
+- **Non-goals**: No ML/AI inference runtime, live order execution, capital reservations, or transaction signing/submission.
+
+### Planned Sequence (Build 09+)
 See [docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md](docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md) for the full roadmap:
-8. Signal strategy, backtesting and paper trading
 9. Shared capital manager, reservations and portfolio risk
 10. Stellar execution adapters, simulation, signing policy and settlement
 11. API and dashboard for strategy settings, balances, risk and monitoring
