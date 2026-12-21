@@ -114,12 +114,66 @@ Meridian is a modular, quantitative DeFi opportunity-analysis and execution syst
   - `docs/RUNBOOK.md`: Incident response and staged deployment runbooks (`Replay` → `Paper` → `Simulation` → `Live`).
 - **Status**: All 12 planned core builds are implemented.
 
-## Verification
+## Getting Started & Running Meridian
 
-Requires a Rust toolchain with a configured native linker (e.g., Visual Studio C++ Build Tools on Windows MSVC, or `x86_64-pc-windows-gnu`):
+`meridian-core` is the deterministic quantitative core library (strategies, market-data validation, risk gating, capital management, execution coordinator, backtester, and control-plane dashboard renderer). It ships with in-memory/fixture adapters and full end-to-end tests; live Stellar Horizon/Soroban RPC clients, KMS/HSM signers, and an HTTP server wrapper plug into the adapter traits (`LendingAdapter`, `StellarExecutionAdapter`, `TransactionSigner`).
 
-```bash
-cargo fmt --all
-cargo test --workspace --locked
+### 1. Prerequisites & Toolchain Setup
+
+You need **Rust** (`1.75+` / stable) and a working native linker:
+
+- **Windows (Recommended — MSVC)**:
+  1. Install **Visual Studio Build Tools** (2019 or later) with the **Desktop development with C++** workload (includes `link.exe` and the Windows SDK).
+  2. Ensure the MSVC toolchain is active:
+     ```powershell
+     rustup default stable-x86_64-pc-windows-msvc
+     ```
+- **Windows (Alternative — GNU/MinGW)**:
+  1. Install MSYS2 / MinGW-w64 (`gcc`, `ld`) and add its `bin` directory to `PATH`.
+  2. Switch Rust to the GNU target:
+     ```powershell
+     rustup toolchain install stable-x86_64-pc-windows-gnu
+     rustup default stable-x86_64-pc-windows-gnu
+     ```
+- **macOS / Linux**:
+  Install Xcode Command Line Tools (`xcode-select --install`) or `build-essential` (`gcc`/`clang`).
+
+### 2. Build, Format, Lint, and Run Tests
+
+From the repository root (`c:\dripps\meridian`):
+
+```powershell
+# 1. Check formatting
+cargo fmt --all -- --check
+
+# 2. Run Clippy across all crates, unit tests, and integration tests
 cargo clippy --workspace --all-targets --locked -- -D warnings
+
+# 3. Run all unit tests and end-to-end integration tests
+cargo test --workspace --locked
+
+# 4. Run only the end-to-end pipeline & backtest suite
+cargo test --workspace --test e2e_pipeline -- --nocapture
 ```
+
+### 3. Staged Execution Workflow
+
+Follow the staged progression in [docs/RUNBOOK.md](docs/RUNBOOK.md) before enabling any live funds:
+
+1. **Replay / Backtest (`ExecutionMode::Replay`)**:
+   - Feed historical `MarketDataSnapshot`s into a `ReplayBuffer` and run `BacktestRunner::run(&registry, replay.iter(), &risk_policy, config)`.
+   - Inspect `BacktestSummary` (`total_paper_pnl`, `max_drawdown`, `PnlKind::Paper`).
+2. **Paper Trading (`ExecutionMode::Paper`)**:
+   - Register strategies in `StrategyRegistry` and evaluate live/testnet snapshots through `OpportunityPipeline::evaluate(...)`.
+   - Record `PipelineReport`s into `ControlPlaneState` (`PaperLedger`) without submitting transactions.
+3. **Simulation (`ExecutionMode::Simulation`)**:
+   - Reserve capital with `CapitalManager::reserve(...)`, then call `ExecutionCoordinator::execute(...)` with a `StellarExecutionAdapter` implementing `simulate(...)`.
+   - `ExecutionCoordinator` enforces simulation, fee caps, and allowlists, then releases the reservation without signing or submitting.
+4. **Monitoring Dashboard**:
+   - Build a `DashboardSnapshot` via `ControlPlaneState::dashboard_snapshot(...)` and render HTML via `render_dashboard_html(&snapshot)`.
+5. **Live Execution (`ExecutionMode::Live`)**:
+   - Complete every item in [docs/SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md).
+   - Provide a live `StellarExecutionAdapter` and isolated `TransactionSigner` (KMS/HSM), then explicitly enable `RiskPolicy::live_enabled = true` and `SigningPolicy::live_signing_enabled = true`.
+   - Keep `ControlPlaneState::set_kill_switch(true)` ready to halt both `OpportunityPipeline` and `ExecutionCoordinator` immediately.
+
+See [crates/meridian-core/tests/e2e_pipeline.rs](crates/meridian-core/tests/e2e_pipeline.rs) for a complete working reference of steps 1–4 wired together.
