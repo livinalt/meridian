@@ -257,9 +257,39 @@ impl HorizonMarketDataClient {
             return Err("Friendbot funding is only allowed on stellar-testnet".into());
         }
         let url = format!("https://friendbot.stellar.org/?addr={}", account_id.trim());
-        let json = http_get_json(&url, self.config.timeout_secs.max(15))?;
-        let hash = json["hash"].as_str().unwrap_or("funded").to_string();
-        Ok(hash)
+        let timeout = self.config.timeout_secs.max(15).to_string();
+        let output = Command::new("curl")
+            .args([
+                "-sS",
+                "--max-time",
+                &timeout,
+                "-H",
+                "Accept: application/json",
+                &url,
+            ])
+            .output()
+            .map_err(|e| format!("failed to invoke curl: {e}"))?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("Friendbot request failed: {stderr}"));
+        }
+
+        let json: Value = serde_json::from_slice(&output.stdout)
+            .map_err(|e| format!("invalid JSON from Friendbot: {e}"))?;
+
+        if let Some(hash) = json["hash"].as_str() {
+            return Ok(hash.to_string());
+        }
+
+        let detail = json["detail"]
+            .as_str()
+            .or_else(|| json["title"].as_str())
+            .unwrap_or("unknown Friendbot error");
+        if detail.contains("createAccountAlreadyExist") {
+            return Ok("already-funded".into());
+        }
+        Err(format!("Friendbot error: {detail}"))
     }
 }
 

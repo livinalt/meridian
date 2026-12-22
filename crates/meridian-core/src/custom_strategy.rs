@@ -21,21 +21,21 @@ pub enum CustomStrategyRule {
     /// meets or exceeds `min_spread_bps`.
     SpotSpread {
         min_spread_bps: u32,
-        trade_amount: u128,
+        trade_amount: u64,
     },
     /// Triggers a signal candidate when the scaled price (`quote / base * 1_000_000`)
     /// is within `[min_price_scaled, max_price_scaled]`.
     PriceThreshold {
-        min_price_scaled: Option<u128>,
-        max_price_scaled: Option<u128>,
-        trade_notional: u128,
+        min_price_scaled: Option<u64>,
+        max_price_scaled: Option<u64>,
+        trade_notional: u64,
         expected_edge_bps: u32,
     },
     /// Triggers when a pool's reserves and fee satisfy minimum liquidity bounds.
     PoolLiquidity {
-        min_reserve_base: u128,
+        min_reserve_base: u64,
         max_fee_bps: u32,
-        trade_notional: u128,
+        trade_notional: u64,
         expected_edge_bps: u32,
     },
 }
@@ -210,6 +210,7 @@ impl Strategy for CustomStrategy {
                 min_spread_bps,
                 trade_amount,
             } => {
+                let trade_amount = u128::from(*trade_amount);
                 for i in 0..matching.len() {
                     for j in (i + 1)..matching.len() {
                         let (res_a1, res_b1, p1) = matching[i];
@@ -219,7 +220,7 @@ impl Strategy for CustomStrategy {
                             ((res_a2, res_b2, p2), (res_b1, res_a1, p1)),
                         ] {
                             let Some(mid) = constant_product_amount_out(
-                                *trade_amount,
+                                trade_amount,
                                 r_in1,
                                 r_out1,
                                 first.fee_bps,
@@ -231,13 +232,13 @@ impl Strategy for CustomStrategy {
                             else {
                                 continue;
                             };
-                            if out <= *trade_amount {
+                            if out <= trade_amount {
                                 continue;
                             }
-                            let gross = out - *trade_amount;
+                            let gross = out - trade_amount;
                             let spread_bps = gross
                                 .saturating_mul(BPS_DENOMINATOR)
-                                .checked_div(*trade_amount)
+                                .checked_div(trade_amount)
                                 .unwrap_or(0);
                             if spread_bps >= u128::from(*min_spread_bps) {
                                 if let Ok(gross_i128) = i128::try_from(gross) {
@@ -277,10 +278,13 @@ impl Strategy for CustomStrategy {
                     else {
                         continue;
                     };
-                    let min_ok = min_price_scaled.is_none_or(|min_p| price_scaled >= min_p);
-                    let max_ok = max_price_scaled.is_none_or(|max_p| price_scaled <= max_p);
+                    let min_ok =
+                        min_price_scaled.is_none_or(|min_p| price_scaled >= u128::from(min_p));
+                    let max_ok =
+                        max_price_scaled.is_none_or(|max_p| price_scaled <= u128::from(max_p));
                     if min_ok && max_ok {
-                        let gross = trade_notional.saturating_mul(u128::from(*expected_edge_bps))
+                        let gross = u128::from(*trade_notional)
+                            .saturating_mul(u128::from(*expected_edge_bps))
                             / BPS_DENOMINATOR;
                         if let Ok(gross_i128) = i128::try_from(gross) {
                             if gross_i128 > 0 {
@@ -310,8 +314,9 @@ impl Strategy for CustomStrategy {
                 expected_edge_bps,
             } => {
                 for (res_base, _, pool) in matching {
-                    if res_base >= *min_reserve_base && pool.fee_bps <= *max_fee_bps {
-                        let gross = trade_notional.saturating_mul(u128::from(*expected_edge_bps))
+                    if res_base >= u128::from(*min_reserve_base) && pool.fee_bps <= *max_fee_bps {
+                        let gross = u128::from(*trade_notional)
+                            .saturating_mul(u128::from(*expected_edge_bps))
                             / BPS_DENOMINATOR;
                         if let Ok(gross_i128) = i128::try_from(gross) {
                             if gross_i128 > 0 {
