@@ -16,7 +16,8 @@ Meridian is a modular, quantitative DeFi opportunity-analysis and execution syst
 
 - [Cargo.toml](Cargo.toml) — Workspace manifest
 - [crates/meridian-core](crates/meridian-core) — Core quantitative contracts, market-data validation, risk policy, strategy registry, capital manager, execution coordinator, backtester, and control-plane dashboard
-- [crates/meridian-cli](crates/meridian-cli) — Runnable CLI & HTTP dashboard server (`replay`, `paper`, `simulation`, `dashboard`) with Stellar Testnet Horizon & Soroban RPC adapters
+- [crates/meridian-cli](crates/meridian-cli) — Runnable CLI & HTTP API/dashboard server (`replay`, `paper`, `simulation`, `live-testnet`, `fund-testnet`, `dashboard`) with Stellar Testnet Horizon & Soroban RPC adapters
+- [frontend](frontend) — Dedicated React + Vite + TypeScript web frontend for live portfolios, custom-strategy builder, execution history, and risk/kill-switch controls
 - [docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md](docs/PRODUCT_AND_IMPLEMENTATION_PLAN.md) — Product scope, safety requirements, and 12-stage implementation sequence
 - [docs/decisions](docs/decisions) — Architecture Decision Records (ADRs)
 
@@ -148,6 +149,12 @@ Meridian is a modular, quantitative DeFi opportunity-analysis and execution syst
   - `advisory.rs`: `AdvisoryProvider`, `AdvisorySignal`, `HeuristicAdvisoryProvider`, and `AdvisoryRanker`.
 - **Safety invariants**: Custom strategies are validated and gated by `OpportunityPipeline` and `RiskPolicy`; AI/advisory signals only rank already-approved opportunities and can never bypass risk or sign transactions.
 
+### Build 18 — Dedicated Frontend & Expanded Live Control-Plane API
+- **Spec**: [docs/BUILD_18.md](docs/BUILD_18.md)
+- **Deliverables**:
+  - `frontend/`: React + Vite + TypeScript UI with live polling, multi-portfolio switcher & Stellar Horizon wallet sync, live custom-strategy builder, execution history (with Stellar Expert links), advisory AI signals, and risk policy / kill-switch controls.
+  - `http_server.rs`: CORS-enabled JSON endpoints (`POST /api/strategies`, `POST /api/portfolios`, `POST /api/portfolios/select`, `POST /api/risk-policy`).
+
 ## Getting Started & Running Meridian
 
 `meridian-core` is the deterministic quantitative core library (strategies, market-data validation, risk gating, capital management, execution coordinator, backtester, and control-plane dashboard renderer). It ships with in-memory/fixture adapters and full end-to-end tests; live Stellar Horizon/Soroban RPC clients, KMS/HSM signers, and an HTTP server wrapper plug into the adapter traits (`LendingAdapter`, `StellarExecutionAdapter`, `TransactionSigner`).
@@ -243,13 +250,29 @@ cargo run -p meridian-cli --locked -- dashboard --bind 127.0.0.1:8090
 ```
 
 **HTTP Endpoints** (when `--serve` or `dashboard` is active):
-- `GET /` — Live auto-refreshing HTML monitoring & control dashboard (interactive kill switch, strategy toggles, balances, per-strategy PnL, active reservations, execution history with Stellar Expert links, pipeline activity, and advisory AI signals)
+- `GET /` — Built-in live auto-refreshing HTML monitoring & control dashboard
 - `GET /api/status` (or `/api/dashboard`) — Full JSON `DashboardSnapshot`
-- `POST /api/kill-switch/on` — Arm emergency kill switch
-- `POST /api/kill-switch/off` — Disarm kill switch
-- `POST /api/strategies/<id>/enable` — Enable a strategy at runtime
-- `POST /api/strategies/<id>/disable` — Disable a strategy at runtime
+- `POST /api/strategies` — Create and activate a custom JSON strategy live
+- `POST /api/strategies/<id>/enable` | `/disable` — Toggle a strategy at runtime
+- `POST /api/portfolios` — Add a portfolio (syncs Horizon balances if `account_id` is set)
+- `POST /api/portfolios/select` — Switch active portfolio
+- `POST /api/risk-policy` — Update `RiskPolicy` limits live
+- `POST /api/kill-switch/on` | `/off` — Arm or disarm emergency kill switch
 - `GET /health` — Health check (`{"status":"ok"}`)
+
+### Running the Dedicated React Frontend (`frontend/`)
+
+1. Start the Rust backend API (use `--cycles 0` for continuous live polling):
+   ```bash
+   cargo run -p meridian-cli --locked -- simulation --testnet --account YOUR_G_KEY --sync-balances --strategies examples/custom_strategies.json --cycles 0 --interval 5 --serve --bind 127.0.0.1:8090
+   ```
+2. In a second terminal, install dependencies and start the Vite dev server (proxies `/api` to `127.0.0.1:8090`):
+   ```bash
+   cd frontend
+   npm install
+   npm run dev
+   ```
+3. Open **`http://127.0.0.1:5173/`** in your browser.
 
 ### 4. Staged Execution Workflow
 

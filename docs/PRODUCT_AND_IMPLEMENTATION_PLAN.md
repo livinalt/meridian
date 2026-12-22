@@ -74,7 +74,7 @@ Live mode must be off by default. A kill switch must stop new execution requests
 15. [x] Isolated Ed25519 / KMS `TransactionSigner`, `sendTransaction` submission, and Horizon on-chain balance synchronization.
 16. [x] Stellar Testnet soak testing (funded Friendbot account, end-to-end Testnet `Live` settlement, and explorer verification).
 17. [x] User-defined declarative custom strategies (`--strategies <PATH.json>`) and advisory-only AI ranking/anomaly layer.
-18. [ ] Interactive web frontend & expanded control-plane API (visual custom-strategy builder, advisory AI insights, live charts, and risk/kill-switch controls).
+18. [x] Interactive web frontend & expanded control-plane API (visual custom-strategy builder, advisory AI insights, live charts, and risk/kill-switch controls).
 19. [ ] Pre-Mainnet security gate signoff, optional atomic Soroban router/flash-loan contract, and Mainnet deployment.
 
 EVM and cross-chain support follow after the Stellar-first path is proven.

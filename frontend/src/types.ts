@@ -1,0 +1,117 @@
+export interface AssetBalance {
+  asset: string;
+  available: number;
+  reserved: number;
+  total: number;
+}
+
+export interface PortfolioView {
+  id: string;
+  label: string;
+  account_id: string | null;
+  balances: AssetBalance[];
+  total_reserved: number;
+  active_reservations_count: number;
+  realized_daily_pnl: number;
+  active: boolean;
+}
+
+export interface StrategyDescriptor {
+  id: string;
+  name: string;
+  version: string;
+  kind: string;
+  enabled: boolean;
+}
+
+export interface PortfolioRiskView {
+  max_total_exposure: number;
+  total_reserved: number;
+  active_reservations: number;
+  max_concurrent_reservations: number;
+  realized_daily_pnl: number;
+  max_daily_drawdown: number;
+}
+
+export interface RiskPolicy {
+  max_trade_notional: number;
+  min_expected_net_profit: number;
+  max_data_age_secs: number;
+  max_daily_loss: number;
+  live_enabled: boolean;
+}
+
+export interface SourceHealth {
+  source_id: string;
+  status: string;
+  checked_at_unix: number;
+  last_success_at_unix: number | null;
+  detail: string | null;
+}
+
+export interface CapitalReservation {
+  reservation_id: string;
+  candidate_id: string;
+  strategy_id: string;
+  asset: string;
+  amount: number;
+  created_at_unix: number;
+  expires_at_unix: number;
+  status: string;
+}
+
+export interface ExecutionRecord {
+  idempotency_key: string;
+  reservation_id: string;
+  candidate_id: string;
+  mode: string;
+  status: string;
+  pnl_kind: string;
+  net_profit: number;
+  tx_hash: string | null;
+  attempts: number;
+}
+
+export interface PipelineReport {
+  source_id: string;
+  sequence: number;
+  observed_at_unix: number;
+  evaluated_at_unix: number;
+  mode: string;
+  strategies_evaluated: string[];
+  approved: Array<{ candidate: { id: string; strategy_id: string }; expected_net_profit: number }>;
+  rejected: Array<{ candidate: { id: string; strategy_id: string }; reason: unknown }>;
+}
+
+export interface AdvisorySignal {
+  candidate_id: string;
+  advisory_score: number;
+  anomaly_detected: boolean;
+  rationale: string;
+}
+
+export interface StrategyPnlView {
+  strategy_id: string;
+  paper_pnl: number;
+  realized_pnl: number;
+  executions_count: number;
+}
+
+export interface DashboardSnapshot {
+  generated_at_unix: number;
+  kill_switch_active: boolean;
+  execution_mode: string;
+  active_portfolio_id: string;
+  portfolios: PortfolioView[];
+  strategies: StrategyDescriptor[];
+  balances: AssetBalance[];
+  portfolio_risk: PortfolioRiskView;
+  trade_risk_policy: RiskPolicy;
+  sources: SourceHealth[];
+  active_reservations: CapitalReservation[];
+  recent_reports: PipelineReport[];
+  recent_executions: ExecutionRecord[];
+  recent_advisory: AdvisorySignal[];
+  strategy_pnl: StrategyPnlView[];
+  paper_pnl_total: number;
+}

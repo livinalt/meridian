@@ -11,7 +11,7 @@ use crate::model::AssetId;
 use crate::paper_trading::PaperLedger;
 use crate::pipeline::PipelineReport;
 use crate::risk::{ExecutionMode, RiskPolicy};
-use crate::strategy::{StrategyDescriptor, StrategyError, StrategyId, StrategyRegistry};
+use crate::strategy::{Strategy, StrategyDescriptor, StrategyError, StrategyId, StrategyRegistry};
 
 const MAX_AUDIT_HISTORY: usize = 50;
 
@@ -41,11 +41,25 @@ pub struct StrategyPnlView {
     pub executions_count: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortfolioView {
+    pub id: String,
+    pub label: String,
+    pub account_id: Option<String>,
+    pub balances: Vec<AssetBalanceView>,
+    pub total_reserved: u128,
+    pub active_reservations_count: usize,
+    pub realized_daily_pnl: i128,
+    pub active: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DashboardSnapshot {
     pub generated_at_unix: u64,
     pub kill_switch_active: bool,
     pub execution_mode: ExecutionMode,
+    pub active_portfolio_id: String,
+    pub portfolios: Vec<PortfolioView>,
     pub strategies: Vec<StrategyDescriptor>,
     pub balances: Vec<AssetBalanceView>,
     pub portfolio_risk: PortfolioRiskView,
@@ -69,11 +83,18 @@ pub enum ControlPlaneError {
     InvalidRequest(String),
 }
 
+struct PortfolioSlot {
+    label: String,
+    account_id: Option<String>,
+    capital_manager: CapitalManager,
+}
+
 /// Control-plane state backing the API and monitoring dashboard for strategy
 /// settings, balances, risk controls, and execution/pipeline telemetry.
 pub struct ControlPlaneState {
     registry: StrategyRegistry,
-    capital_manager: CapitalManager,
+    active_portfolio_id: String,
+    portfolios: BTreeMap<String, PortfolioSlot>,
     risk_policy: RiskPolicy,
     execution_mode: ExecutionMode,
     kill_switch_active: bool,
@@ -90,9 +111,19 @@ impl ControlPlaneState {
         capital_manager: CapitalManager,
         risk_policy: RiskPolicy,
     ) -> Self {
+        let mut portfolios = BTreeMap::new();
+        portfolios.insert(
+            "default".into(),
+            PortfolioSlot {
+                label: "Primary Portfolio".into(),
+                account_id: None,
+                capital_manager,
+            },
+        );
         Self {
             registry,
-            capital_manager,
+            active_portfolio_id: "default".into(),
+            portfolios,
             risk_policy,
             execution_mode: ExecutionMode::Paper,
             kill_switch_active: false,
@@ -104,8 +135,77 @@ impl ControlPlaneState {
         }
     }
 
+    pub fn registry(&self) -> &StrategyRegistry {
+        &self.registry
+    }
+
+    pub fn register_strategy(
+        &mut self,
+        strategy: Box<dyn Strategy>,
+    ) -> Result<StrategyDescriptor, ControlPlaneError> {
+        let desc = strategy.descriptor();
+        self.registry.register(strategy)?;
+        Ok(desc)
+    }
+
+    pub fn active_portfolio_id(&self) -> &str {
+        &self.active_portfolio_id
+    }
+
+    pub fn upsert_portfolio(
+        &mut self,
+        id: impl Into<String>,
+        label: impl Into<String>,
+        account_id: Option<String>,
+        capital_manager: CapitalManager,
+        make_active: bool,
+    ) -> Result<(), ControlPlaneError> {
+        let id = id.into();
+        let label = label.into();
+        if id.trim().is_empty() || label.trim().is_empty() {
+            return Err(ControlPlaneError::InvalidRequest(
+                "portfolio id and label must be non-empty".into(),
+            ));
+        }
+        self.portfolios.insert(
+            id.clone(),
+            PortfolioSlot {
+                label,
+                account_id,
+                capital_manager,
+            },
+        );
+        if make_active {
+            self.active_portfolio_id = id;
+        }
+        Ok(())
+    }
+
+    pub fn select_portfolio(&mut self, id: &str) -> Result<(), ControlPlaneError> {
+        if !self.portfolios.contains_key(id) {
+            return Err(ControlPlaneError::InvalidRequest(format!(
+                "portfolio not found: {id}"
+            )));
+        }
+        self.active_portfolio_id = id.to_string();
+        Ok(())
+    }
+
+    fn active_capital_manager(&self) -> &CapitalManager {
+        &self
+            .portfolios
+            .get(&self.active_portfolio_id)
+            .expect("active portfolio must exist")
+            .capital_manager
+    }
+
     pub fn capital_manager_mut(&mut self) -> &mut CapitalManager {
-        &mut self.capital_manager
+        let id = self.active_portfolio_id.clone();
+        &mut self
+            .portfolios
+            .get_mut(&id)
+            .expect("active portfolio must exist")
+            .capital_manager
     }
 
     pub fn list_strategies(&self) -> Vec<StrategyDescriptor> {
@@ -156,11 +256,16 @@ impl ControlPlaneState {
     }
 
     pub fn list_balances(&self, assets: &[AssetId]) -> Vec<AssetBalanceView> {
+        let mgr = self.active_capital_manager();
+        Self::balances_for(mgr, assets)
+    }
+
+    fn balances_for(mgr: &CapitalManager, assets: &[AssetId]) -> Vec<AssetBalanceView> {
         assets
             .iter()
             .map(|asset| {
-                let available = self.capital_manager.available_balance(asset);
-                let reserved = self.capital_manager.asset_reserved(asset);
+                let available = mgr.available_balance(asset);
+                let reserved = mgr.asset_reserved(asset);
                 AssetBalanceView {
                     asset: asset.clone(),
                     available,
@@ -172,13 +277,14 @@ impl ControlPlaneState {
     }
 
     pub fn portfolio_risk_summary(&self) -> PortfolioRiskView {
-        let policy = self.capital_manager.policy();
+        let mgr = self.active_capital_manager();
+        let policy = mgr.policy();
         PortfolioRiskView {
             max_total_exposure: policy.max_total_exposure,
-            total_reserved: self.capital_manager.total_reserved(),
-            active_reservations: self.capital_manager.active_reservations_count(),
+            total_reserved: mgr.total_reserved(),
+            active_reservations: mgr.active_reservations_count(),
             max_concurrent_reservations: policy.max_concurrent_reservations,
-            realized_daily_pnl: self.capital_manager.realized_daily_pnl(),
+            realized_daily_pnl: mgr.realized_daily_pnl(),
             max_daily_drawdown: policy.max_daily_drawdown,
         }
     }
@@ -282,16 +388,33 @@ impl ControlPlaneState {
         generated_at_unix: u64,
         tracked_assets: &[AssetId],
     ) -> DashboardSnapshot {
+        let portfolios = self
+            .portfolios
+            .iter()
+            .map(|(id, slot)| PortfolioView {
+                id: id.clone(),
+                label: slot.label.clone(),
+                account_id: slot.account_id.clone(),
+                balances: Self::balances_for(&slot.capital_manager, tracked_assets),
+                total_reserved: slot.capital_manager.total_reserved(),
+                active_reservations_count: slot.capital_manager.active_reservations_count(),
+                realized_daily_pnl: slot.capital_manager.realized_daily_pnl(),
+                active: id == &self.active_portfolio_id,
+            })
+            .collect();
+
         DashboardSnapshot {
             generated_at_unix,
             kill_switch_active: self.kill_switch_active,
             execution_mode: self.execution_mode,
+            active_portfolio_id: self.active_portfolio_id.clone(),
+            portfolios,
             strategies: self.list_strategies(),
             balances: self.list_balances(tracked_assets),
             portfolio_risk: self.portfolio_risk_summary(),
             trade_risk_policy: self.risk_policy.clone(),
             sources: self.sources.values().cloned().collect(),
-            active_reservations: self.capital_manager.active_reservations(),
+            active_reservations: self.active_capital_manager().active_reservations(),
             recent_reports: self.recent_reports.iter().cloned().collect(),
             recent_executions: self.recent_executions.iter().cloned().collect(),
             recent_advisory: self.recent_advisory.iter().cloned().collect(),

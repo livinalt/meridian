@@ -331,7 +331,6 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
         }
     }
 
-    let registry = build_registry(args.strategies_path.as_deref());
     let advisor = HeuristicAdvisoryProvider::default();
     let mut risk_policy = default_risk_policy();
     if mode == ExecutionMode::Live {
@@ -364,12 +363,23 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
     let control = Arc::new(Mutex::new(ControlPlaneState::new(
         build_registry(args.strategies_path.as_deref()),
         make_cap_mgr(),
-        risk_policy.clone(),
+        risk_policy,
     )));
 
     {
         let mut guard = control.lock().expect("lock control plane");
         guard.set_execution_mode(mode);
+        if args.use_testnet && args.sync_balances {
+            if let Some(acct) = &args.account {
+                let _ = guard.upsert_portfolio(
+                    "default",
+                    "Testnet Wallet",
+                    Some(acct.clone()),
+                    make_cap_mgr(),
+                    true,
+                );
+            }
+        }
     }
 
     if args.serve_http {
@@ -431,7 +441,14 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
     let mut coordinator = ExecutionCoordinator::new(exec_policy).expect("valid exec policy");
     let mut tracker = SequenceTracker::default();
 
-    for cycle in 1..=args.cycles {
+    let mut cycle: usize = 0;
+    loop {
+        cycle += 1;
+        if args.cycles > 0 && cycle > args.cycles {
+            break;
+        }
+        let has_more = args.cycles == 0 || cycle < args.cycles;
+
         let kill_switch_active = {
             control
                 .lock()
@@ -444,7 +461,7 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
                 Ok(pair) => pair,
                 Err(err) => {
                     eprintln!("[cycle {cycle}] Horizon fetch error: {err}");
-                    if cycle < args.cycles {
+                    if has_more {
                         thread::sleep(Duration::from_secs(args.interval_secs));
                     }
                     continue;
@@ -468,7 +485,7 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
                 "[cycle {cycle}] ledger seq {} unchanged; waiting for next ledger",
                 snap.sequence
             );
-            if cycle < args.cycles {
+            if has_more {
                 thread::sleep(Duration::from_secs(args.interval_secs));
             }
             continue;
@@ -490,17 +507,22 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
             kill_switch_active,
         };
 
-        match OpportunityPipeline::evaluate(
-            &registry,
-            &snap,
-            &health,
-            FreshnessPolicy {
-                max_snapshot_age_secs: 60,
-            },
-            &risk_policy,
-            ctx,
-            Some(&mut tracker),
-        ) {
+        let eval_result = {
+            let guard = control.lock().expect("lock control plane");
+            OpportunityPipeline::evaluate(
+                guard.registry(),
+                &snap,
+                &health,
+                FreshnessPolicy {
+                    max_snapshot_age_secs: 60,
+                },
+                guard.get_risk_policy(),
+                ctx,
+                Some(&mut tracker),
+            )
+        };
+
+        match eval_result {
             Ok(report) => {
                 let advisory_signals = advisor.advise(&snap, &report.approved);
                 let ranked = AdvisoryRanker::rank(&report.approved, &advisory_signals);
@@ -622,7 +644,7 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
             }
         }
 
-        if cycle < args.cycles {
+        if has_more {
             thread::sleep(Duration::from_secs(args.interval_secs));
         }
     }

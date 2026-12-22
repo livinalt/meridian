@@ -1,10 +1,29 @@
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
-use meridian_core::{render_dashboard_html, AssetId, ControlPlaneState};
+use meridian_core::{
+    render_dashboard_html, AssetId, CapitalManager, ControlPlaneState, CustomStrategy,
+    CustomStrategySpec, PortfolioRiskPolicy, RiskPolicy,
+};
+use serde::Deserialize;
 
-use crate::stellar_rpc::current_unix_secs;
+use crate::stellar_rpc::{current_unix_secs, HorizonMarketDataClient, StellarTestnetConfig};
+
+#[derive(Debug, Deserialize)]
+struct CreatePortfolioRequest {
+    id: String,
+    label: String,
+    account_id: Option<String>,
+    initial_xlm: Option<u128>,
+    initial_usdc: Option<u128>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SelectPortfolioRequest {
+    id: String,
+}
 
 pub fn serve_dashboard(
     bind_addr: &str,
@@ -12,9 +31,12 @@ pub fn serve_dashboard(
     tracked_assets: Vec<AssetId>,
 ) -> std::io::Result<()> {
     let listener = TcpListener::bind(bind_addr)?;
-    println!("Meridian dashboard listening on http://{bind_addr}");
+    println!("Meridian API & dashboard listening on http://{bind_addr}");
     println!("  HTML dashboard: http://{bind_addr}/");
     println!("  JSON status:    http://{bind_addr}/api/status");
+    println!("  Strategies:     POST http://{bind_addr}/api/strategies");
+    println!("  Portfolios:     POST http://{bind_addr}/api/portfolios");
+    println!("  Risk policy:    POST http://{bind_addr}/api/risk-policy");
     println!("  Kill switch:    POST http://{bind_addr}/api/kill-switch/on | /off");
 
     for stream in listener.incoming() {
@@ -39,18 +61,55 @@ fn handle_connection(
     state: &Arc<Mutex<ControlPlaneState>>,
     tracked_assets: &[AssetId],
 ) -> std::io::Result<()> {
-    let mut buf = [0u8; 4096];
-    let n = stream.read(&mut buf)?;
-    if n == 0 {
-        return Ok(());
+    let mut raw = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    let header_end;
+
+    loop {
+        let n = stream.read(&mut chunk)?;
+        if n == 0 {
+            return Ok(());
+        }
+        raw.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = pos + 4;
+            break;
+        }
+        if raw.len() > 64 * 1024 {
+            return Ok(());
+        }
     }
-    let request = String::from_utf8_lossy(&buf[..n]);
-    let first_line = request.lines().next().unwrap_or("");
+
+    let headers_str = String::from_utf8_lossy(&raw[..header_end]);
+    let content_length = headers_str
+        .lines()
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                v.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0)
+        .min(1024 * 1024);
+
+    while raw.len() < header_end + content_length {
+        let n = stream.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&chunk[..n]);
+    }
+
+    let first_line = headers_str.lines().next().unwrap_or("");
     let mut parts = first_line.split_whitespace();
     let method = parts.next().unwrap_or("GET");
     let path = parts.next().unwrap_or("/");
+    let body_end = (header_end + content_length).min(raw.len());
+    let body = String::from_utf8_lossy(&raw[header_end..body_end]);
 
-    let response = route_request(method, path, state, tracked_assets);
+    let response = route_request(method, path, &body, state, tracked_assets);
     stream.write_all(response.as_bytes())?;
     stream.flush()
 }
@@ -58,9 +117,14 @@ fn handle_connection(
 pub fn route_request(
     method: &str,
     path: &str,
+    body: &str,
     state: &Arc<Mutex<ControlPlaneState>>,
     tracked_assets: &[AssetId],
 ) -> String {
+    if method == "OPTIONS" {
+        return http_response(204, "No Content", "text/plain", "");
+    }
+
     match (method, path) {
         ("GET", "/health") => http_response(200, "OK", "application/json", r#"{"status":"ok"}"#),
         ("GET", "/") => {
@@ -89,6 +153,115 @@ pub fn route_request(
             let json = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into());
             http_response(200, "OK", "application/json", &json)
         }
+        ("POST", "/api/strategies") => {
+            let spec: CustomStrategySpec = match serde_json::from_str(body) {
+                Ok(s) => s,
+                Err(err) => {
+                    return json_error(
+                        400,
+                        "Bad Request",
+                        &format!("invalid strategy JSON: {err}"),
+                    );
+                }
+            };
+            let custom = match CustomStrategy::new(spec) {
+                Ok(c) => c,
+                Err(err) => return json_error(400, "Bad Request", &err.to_string()),
+            };
+            let mut guard = state.lock().expect("control plane lock poisoned");
+            match guard.register_strategy(Box::new(custom)) {
+                Ok(desc) => {
+                    let json = serde_json::to_string_pretty(&desc).unwrap_or_else(|_| "{}".into());
+                    http_response(201, "Created", "application/json", &json)
+                }
+                Err(err) => json_error(400, "Bad Request", &err.to_string()),
+            }
+        }
+        ("POST", "/api/portfolios") => {
+            let req: CreatePortfolioRequest = match serde_json::from_str(body) {
+                Ok(r) => r,
+                Err(err) => {
+                    return json_error(
+                        400,
+                        "Bad Request",
+                        &format!("invalid portfolio JSON: {err}"),
+                    );
+                }
+            };
+
+            let mut balances = BTreeMap::new();
+            let account_id = req
+                .account_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+
+            if let Some(acct) = &account_id {
+                let horizon = HorizonMarketDataClient::new(StellarTestnetConfig::default());
+                match horizon.fetch_account_balances(acct) {
+                    Ok(synced) => balances = synced,
+                    Err(err) => {
+                        return json_error(
+                            400,
+                            "Bad Request",
+                            &format!("Horizon balance sync failed for {acct}: {err}"),
+                        );
+                    }
+                }
+            } else {
+                balances.insert(AssetId::new("XLM"), req.initial_xlm.unwrap_or(40_000));
+                balances.insert(AssetId::new("USDC"), req.initial_usdc.unwrap_or(20_000));
+            }
+
+            let policy = PortfolioRiskPolicy {
+                max_total_exposure: 100_000_000_000,
+                default_asset_exposure: Some(50_000_000_000),
+                max_asset_exposure: BTreeMap::new(),
+                max_strategy_exposure: BTreeMap::new(),
+                max_concurrent_reservations: 10,
+                max_daily_drawdown: 10_000_000_000,
+                reservation_ttl_secs: 60,
+            };
+            let cap_mgr = match CapitalManager::new(policy, balances) {
+                Ok(m) => m,
+                Err(err) => return json_error(400, "Bad Request", &err.to_string()),
+            };
+
+            let mut guard = state.lock().expect("control plane lock poisoned");
+            if let Err(err) = guard.upsert_portfolio(req.id, req.label, account_id, cap_mgr, true) {
+                return json_error(400, "Bad Request", &err.to_string());
+            }
+            let snap = guard.dashboard_snapshot(current_unix_secs(), tracked_assets);
+            let json = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into());
+            http_response(201, "Created", "application/json", &json)
+        }
+        ("POST", "/api/portfolios/select") => {
+            let req: SelectPortfolioRequest = match serde_json::from_str(body) {
+                Ok(r) => r,
+                Err(err) => return json_error(400, "Bad Request", &err.to_string()),
+            };
+            let mut guard = state.lock().expect("control plane lock poisoned");
+            if let Err(err) = guard.select_portfolio(&req.id) {
+                return json_error(404, "Not Found", &err.to_string());
+            }
+            let snap = guard.dashboard_snapshot(current_unix_secs(), tracked_assets);
+            let json = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into());
+            http_response(200, "OK", "application/json", &json)
+        }
+        ("POST", "/api/risk-policy") => {
+            let policy: RiskPolicy = match serde_json::from_str(body) {
+                Ok(p) => p,
+                Err(err) => return json_error(400, "Bad Request", &err.to_string()),
+            };
+            let mut guard = state.lock().expect("control plane lock poisoned");
+            if let Err(err) = guard.update_risk_policy(policy) {
+                return json_error(400, "Bad Request", &err.to_string());
+            }
+            let snap = guard.dashboard_snapshot(current_unix_secs(), tracked_assets);
+            let json = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into());
+            http_response(200, "OK", "application/json", &json)
+        }
         ("POST", p) if p.starts_with("/api/strategies/") => {
             let rest = p.trim_start_matches("/api/strategies/");
             let (id, enabled) = if let Some(id) = rest.strip_suffix("/enable") {
@@ -96,12 +269,7 @@ pub fn route_request(
             } else if let Some(id) = rest.strip_suffix("/disable") {
                 (id, false)
             } else {
-                return http_response(
-                    404,
-                    "Not Found",
-                    "application/json",
-                    r#"{"error":"not_found"}"#,
-                );
+                return json_error(404, "Not Found", "not_found");
             };
             let mut guard = state.lock().expect("control plane lock poisoned");
             match guard.set_strategy_enabled(id, enabled) {
@@ -109,34 +277,27 @@ pub fn route_request(
                     let json = serde_json::to_string_pretty(&desc).unwrap_or_else(|_| "{}".into());
                     http_response(200, "OK", "application/json", &json)
                 }
-                Err(err) => http_response(
-                    404,
-                    "Not Found",
-                    "application/json",
-                    &format!(r#"{{"error":"{}"}}"#, err),
-                ),
+                Err(err) => json_error(404, "Not Found", &err.to_string()),
             }
         }
-        _ => http_response(
-            404,
-            "Not Found",
-            "application/json",
-            r#"{"error":"not_found"}"#,
-        ),
+        _ => json_error(404, "Not Found", "not_found"),
     }
+}
+
+fn json_error(status: u16, reason: &str, msg: &str) -> String {
+    let body = serde_json::json!({ "error": msg }).to_string();
+    http_response(status, reason, "application/json", &body)
 }
 
 fn http_response(status: u16, reason: &str, content_type: &str, body: &str) -> String {
     format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use meridian_core::{CapitalManager, PortfolioRiskPolicy, RiskPolicy, StrategyRegistry};
 
     use super::*;
@@ -164,22 +325,41 @@ mod tests {
     }
 
     #[test]
-    fn serves_html_dashboard_and_json_status_endpoints() {
+    fn serves_html_dashboard_json_status_and_post_mutations() {
         let state = test_state();
         let assets = vec![AssetId::new("XLM")];
 
-        let html_resp = route_request("GET", "/", &state, &assets);
+        let html_resp = route_request("GET", "/", &"", &state, &assets);
         assert!(html_resp.starts_with("HTTP/1.1 200 OK"));
         assert!(html_resp.contains("Meridian Control Plane"));
 
-        let json_resp = route_request("GET", "/api/status", &state, &assets);
+        let json_resp = route_request("GET", "/api/status", &"", &state, &assets);
         assert!(json_resp.starts_with("HTTP/1.1 200 OK"));
         assert!(json_resp.contains("\"execution_mode\": \"paper\""));
 
-        let ks_on = route_request("POST", "/api/kill-switch/on", &state, &assets);
+        let create_strat = route_request(
+            "POST",
+            "/api/strategies",
+            r#"{"id":"ui-strat","name":"UI Strat","version":"0.1.0","enabled":true,"allowed_network":"stellar-testnet","allowed_venues":["soroswap"],"base_asset":"XLM","quote_asset":"USDC","estimated_gas_cost":5,"rule":{"type":"price_threshold","min_price_scaled":80000,"max_price_scaled":200000,"trade_notional":5000,"expected_edge_bps":50}}"#,
+            &state,
+            &assets,
+        );
+        assert!(create_strat.starts_with("HTTP/1.1 201 Created"));
+
+        let create_port = route_request(
+            "POST",
+            "/api/portfolios",
+            r#"{"id":"desk-2","label":"Desk 2","initial_xlm":90000,"initial_usdc":10000}"#,
+            &state,
+            &assets,
+        );
+        assert!(create_port.starts_with("HTTP/1.1 201 Created"));
+        assert!(create_port.contains("\"active_portfolio_id\": \"desk-2\""));
+
+        let ks_on = route_request("POST", "/api/kill-switch/on", &"", &state, &assets);
         assert!(ks_on.contains("\"kill_switch_active\": true"));
 
-        let not_found = route_request("GET", "/missing", &state, &assets);
+        let not_found = route_request("GET", "/missing", &"", &state, &assets);
         assert!(not_found.starts_with("HTTP/1.1 404 Not Found"));
     }
 }
