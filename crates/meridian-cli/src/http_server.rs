@@ -80,7 +80,7 @@ fn handle_connection(
         }
     }
 
-    let headers_str = String::from_utf8_lossy(&raw[..header_end]);
+    let headers_str = String::from_utf8_lossy(&raw[..header_end]).into_owned();
     let content_length = headers_str
         .lines()
         .find_map(|line| {
