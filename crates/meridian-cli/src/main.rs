@@ -361,7 +361,6 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
         None => default_capital_manager(),
     };
 
-    let mut cap_mgr = make_cap_mgr();
     let control = Arc::new(Mutex::new(ControlPlaneState::new(
         build_registry(args.strategies_path.as_deref()),
         make_cap_mgr(),
@@ -475,11 +474,19 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
             continue;
         }
 
+        let realized_daily_pnl = {
+            control
+                .lock()
+                .expect("lock control plane")
+                .portfolio_risk_summary()
+                .realized_daily_pnl
+        };
+
         let ctx = PipelineContext {
             now_unix: now,
             mode,
             trade_notional: 5_000,
-            realized_daily_pnl: cap_mgr.realized_daily_pnl(),
+            realized_daily_pnl,
             kill_switch_active,
         };
 
@@ -516,16 +523,24 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
                         );
                     }
                 }
+                {
+                    let mut guard = control.lock().expect("lock control plane");
+                    guard.record_advisory_signals(advisory_signals);
+                }
 
                 if mode == ExecutionMode::Simulation || mode == ExecutionMode::Live {
                     if let Some(top) = ranked.first().map(|r| &r.opportunity) {
-                        match cap_mgr.reserve(
-                            &top.candidate.id,
-                            &top.candidate.strategy_id,
-                            &AssetId::new("XLM"),
-                            5_000,
-                            now,
-                        ) {
+                        let reserve_res = {
+                            let mut guard = control.lock().expect("lock control plane");
+                            guard.capital_manager_mut().reserve(
+                                &top.candidate.id,
+                                &top.candidate.strategy_id,
+                                &AssetId::new("XLM"),
+                                5_000,
+                                now,
+                            )
+                        };
+                        match reserve_res {
                             Ok(res) => {
                                 let req = ExecutionRequest {
                                     idempotency_key: format!(
@@ -546,27 +561,30 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
                                     mode,
                                     kill_switch_active,
                                 };
-                                let exec_res = if mode == ExecutionMode::Live {
-                                    coordinator.execute(
-                                        req,
-                                        &soroban_exec,
-                                        &env_signer,
-                                        &mut cap_mgr,
-                                    )
-                                } else if args.use_testnet {
-                                    coordinator.execute(
-                                        req,
-                                        &soroban_exec,
-                                        &ReadOnlySigner,
-                                        &mut cap_mgr,
-                                    )
-                                } else {
-                                    coordinator.execute(
-                                        req,
-                                        &FixtureSimAdapter,
-                                        &ReadOnlySigner,
-                                        &mut cap_mgr,
-                                    )
+                                let exec_res = {
+                                    let mut guard = control.lock().expect("lock control plane");
+                                    if mode == ExecutionMode::Live {
+                                        coordinator.execute(
+                                            req,
+                                            &soroban_exec,
+                                            &env_signer,
+                                            guard.capital_manager_mut(),
+                                        )
+                                    } else if args.use_testnet {
+                                        coordinator.execute(
+                                            req,
+                                            &soroban_exec,
+                                            &ReadOnlySigner,
+                                            guard.capital_manager_mut(),
+                                        )
+                                    } else {
+                                        coordinator.execute(
+                                            req,
+                                            &FixtureSimAdapter,
+                                            &ReadOnlySigner,
+                                            guard.capital_manager_mut(),
+                                        )
+                                    }
                                 };
                                 match exec_res {
                                     Ok(rec) => {

@@ -89,6 +89,34 @@ pub fn route_request(
             let json = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into());
             http_response(200, "OK", "application/json", &json)
         }
+        ("POST", p) if p.starts_with("/api/strategies/") => {
+            let rest = p.trim_start_matches("/api/strategies/");
+            let (id, enabled) = if let Some(id) = rest.strip_suffix("/enable") {
+                (id, true)
+            } else if let Some(id) = rest.strip_suffix("/disable") {
+                (id, false)
+            } else {
+                return http_response(
+                    404,
+                    "Not Found",
+                    "application/json",
+                    r#"{"error":"not_found"}"#,
+                );
+            };
+            let mut guard = state.lock().expect("control plane lock poisoned");
+            match guard.set_strategy_enabled(id, enabled) {
+                Ok(desc) => {
+                    let json = serde_json::to_string_pretty(&desc).unwrap_or_else(|_| "{}".into());
+                    http_response(200, "OK", "application/json", &json)
+                }
+                Err(err) => http_response(
+                    404,
+                    "Not Found",
+                    "application/json",
+                    &format!(r#"{{"error":"{}"}}"#, err),
+                ),
+            }
+        }
         _ => http_response(
             404,
             "Not Found",

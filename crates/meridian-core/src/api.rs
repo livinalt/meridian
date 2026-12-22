@@ -3,14 +3,15 @@ use std::collections::{BTreeMap, VecDeque};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::capital::{CapitalError, CapitalManager};
-use crate::execution::ExecutionRecord;
+use crate::advisory::AdvisorySignal;
+use crate::capital::{CapitalError, CapitalManager, CapitalReservation};
+use crate::execution::{ExecutionRecord, ExecutionStatus};
 use crate::market_data::{SourceHealth, SourceId};
 use crate::model::AssetId;
 use crate::paper_trading::PaperLedger;
 use crate::pipeline::PipelineReport;
 use crate::risk::{ExecutionMode, RiskPolicy};
-use crate::strategy::{StrategyDescriptor, StrategyError, StrategyRegistry};
+use crate::strategy::{StrategyDescriptor, StrategyError, StrategyId, StrategyRegistry};
 
 const MAX_AUDIT_HISTORY: usize = 50;
 
@@ -32,6 +33,14 @@ pub struct PortfolioRiskView {
     pub max_daily_drawdown: i128,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StrategyPnlView {
+    pub strategy_id: StrategyId,
+    pub paper_pnl: i128,
+    pub realized_pnl: i128,
+    pub executions_count: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DashboardSnapshot {
     pub generated_at_unix: u64,
@@ -42,8 +51,11 @@ pub struct DashboardSnapshot {
     pub portfolio_risk: PortfolioRiskView,
     pub trade_risk_policy: RiskPolicy,
     pub sources: Vec<SourceHealth>,
+    pub active_reservations: Vec<CapitalReservation>,
     pub recent_reports: Vec<PipelineReport>,
     pub recent_executions: Vec<ExecutionRecord>,
+    pub recent_advisory: Vec<AdvisorySignal>,
+    pub strategy_pnl: Vec<StrategyPnlView>,
     pub paper_pnl_total: i128,
 }
 
@@ -68,6 +80,7 @@ pub struct ControlPlaneState {
     sources: BTreeMap<SourceId, SourceHealth>,
     recent_reports: VecDeque<PipelineReport>,
     recent_executions: VecDeque<ExecutionRecord>,
+    recent_advisory: VecDeque<AdvisorySignal>,
     paper_ledger: PaperLedger,
 }
 
@@ -86,8 +99,13 @@ impl ControlPlaneState {
             sources: BTreeMap::new(),
             recent_reports: VecDeque::with_capacity(MAX_AUDIT_HISTORY),
             recent_executions: VecDeque::with_capacity(MAX_AUDIT_HISTORY),
+            recent_advisory: VecDeque::with_capacity(MAX_AUDIT_HISTORY),
             paper_ledger: PaperLedger::new(),
         }
+    }
+
+    pub fn capital_manager_mut(&mut self) -> &mut CapitalManager {
+        &mut self.capital_manager
     }
 
     pub fn list_strategies(&self) -> Vec<StrategyDescriptor> {
@@ -188,6 +206,77 @@ impl ControlPlaneState {
         self.recent_executions.push_back(record);
     }
 
+    pub fn record_advisory_signals(&mut self, signals: Vec<AdvisorySignal>) {
+        for sig in signals {
+            if self.recent_advisory.len() == MAX_AUDIT_HISTORY {
+                self.recent_advisory.pop_front();
+            }
+            self.recent_advisory.push_back(sig);
+        }
+    }
+
+    fn compute_strategy_pnl(&self) -> Vec<StrategyPnlView> {
+        let mut by_strategy: BTreeMap<StrategyId, StrategyPnlView> = self
+            .registry
+            .descriptors()
+            .into_iter()
+            .map(|d| {
+                (
+                    d.id.clone(),
+                    StrategyPnlView {
+                        strategy_id: d.id,
+                        paper_pnl: 0,
+                        realized_pnl: 0,
+                        executions_count: 0,
+                    },
+                )
+            })
+            .collect();
+
+        for trade in self.paper_ledger.trades() {
+            let entry = by_strategy
+                .entry(trade.strategy_id.clone())
+                .or_insert_with(|| StrategyPnlView {
+                    strategy_id: trade.strategy_id.clone(),
+                    paper_pnl: 0,
+                    realized_pnl: 0,
+                    executions_count: 0,
+                });
+            entry.paper_pnl = entry.paper_pnl.saturating_add(trade.expected_net_profit);
+        }
+
+        // Map candidate_id -> strategy_id from recent reports for execution attribution.
+        let mut cand_to_strat: BTreeMap<&str, &str> = BTreeMap::new();
+        for report in &self.recent_reports {
+            for opp in &report.approved {
+                cand_to_strat.insert(
+                    opp.candidate.id.as_str(),
+                    opp.candidate.strategy_id.as_str(),
+                );
+            }
+        }
+
+        for exec in &self.recent_executions {
+            if let Some(&strat_id) = cand_to_strat.get(exec.candidate_id.as_str()) {
+                let entry =
+                    by_strategy
+                        .entry(strat_id.to_string())
+                        .or_insert_with(|| StrategyPnlView {
+                            strategy_id: strat_id.to_string(),
+                            paper_pnl: 0,
+                            realized_pnl: 0,
+                            executions_count: 0,
+                        });
+                entry.executions_count += 1;
+                if exec.status == ExecutionStatus::Settled {
+                    entry.realized_pnl = entry.realized_pnl.saturating_add(exec.net_profit);
+                }
+            }
+        }
+
+        by_strategy.into_values().collect()
+    }
+
     pub fn dashboard_snapshot(
         &self,
         generated_at_unix: u64,
@@ -202,31 +291,50 @@ impl ControlPlaneState {
             portfolio_risk: self.portfolio_risk_summary(),
             trade_risk_policy: self.risk_policy.clone(),
             sources: self.sources.values().cloned().collect(),
+            active_reservations: self.capital_manager.active_reservations(),
             recent_reports: self.recent_reports.iter().cloned().collect(),
             recent_executions: self.recent_executions.iter().cloned().collect(),
+            recent_advisory: self.recent_advisory.iter().cloned().collect(),
+            strategy_pnl: self.compute_strategy_pnl(),
             paper_pnl_total: self.paper_ledger.total_paper_pnl(),
         }
     }
 }
 
-/// Renders a self-contained HTML monitoring dashboard from a `DashboardSnapshot`.
+/// Renders a self-contained, live-polling HTML monitoring & control dashboard from a `DashboardSnapshot`.
 pub fn render_dashboard_html(snapshot: &DashboardSnapshot) -> String {
     let ks_label = if snapshot.kill_switch_active {
         "ACTIVE (HALTED)"
     } else {
         "DISARMED"
     };
+    let ks_btn_label = if snapshot.kill_switch_active {
+        "Disarm Kill Switch"
+    } else {
+        "Arm Kill Switch"
+    };
+    let ks_btn_class = if snapshot.kill_switch_active {
+        "btn btn-safe"
+    } else {
+        "btn btn-danger"
+    };
 
     let strategy_rows: String = snapshot
         .strategies
         .iter()
         .map(|s| {
+            let toggle_action = if s.enabled { "disable" } else { "enable" };
+            let toggle_label = if s.enabled { "Disable" } else { "Enable" };
             format!(
-                "<tr><td>{}</td><td>{}</td><td>{:?}</td><td>{}</td></tr>",
+                "<tr><td>{}</td><td>{}</td><td>{:?}</td><td><span class=\"badge {}\">{}</span></td><td><button class=\"btn btn-sm\" onclick=\"toggleStrategy('{}','{}')\">{}</button></td></tr>",
                 escape_html(&s.id),
                 escape_html(&s.name),
                 s.kind,
-                if s.enabled { "enabled" } else { "disabled" }
+                if s.enabled { "badge-ok" } else { "badge-muted" },
+                if s.enabled { "enabled" } else { "disabled" },
+                escape_html(&s.id),
+                toggle_action,
+                toggle_label
             )
         })
         .collect();
@@ -245,6 +353,109 @@ pub fn render_dashboard_html(snapshot: &DashboardSnapshot) -> String {
         })
         .collect();
 
+    let pnl_rows: String = snapshot
+        .strategy_pnl
+        .iter()
+        .map(|p| {
+            format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                escape_html(&p.strategy_id),
+                p.paper_pnl,
+                p.realized_pnl,
+                p.executions_count
+            )
+        })
+        .collect();
+
+    let reservation_rows: String = if snapshot.active_reservations.is_empty() {
+        "<tr><td colspan=\"5\" class=\"muted\">No active capital reservations</td></tr>".into()
+    } else {
+        snapshot
+            .active_reservations
+            .iter()
+            .map(|r| {
+                format!(
+                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    escape_html(&r.reservation_id),
+                    escape_html(&r.strategy_id),
+                    escape_html(r.asset.as_str()),
+                    r.amount,
+                    r.expires_at_unix
+                )
+            })
+            .collect()
+    };
+
+    let execution_rows: String = if snapshot.recent_executions.is_empty() {
+        "<tr><td colspan=\"6\" class=\"muted\">No executions recorded yet</td></tr>".into()
+    } else {
+        snapshot
+            .recent_executions
+            .iter()
+            .rev()
+            .map(|e| {
+                let tx_cell = match &e.tx_hash {
+                    Some(h) => format!(
+                        "<a href=\"https://stellar.expert/explorer/testnet/tx/{}\" target=\"_blank\" rel=\"noopener\">{}</a>",
+                        escape_html(h),
+                        escape_html(&h[..h.len().min(12)])
+                    ),
+                    None => "<span class=\"muted\">sim-only</span>".into(),
+                };
+                format!(
+                    "<tr><td>{}</td><td>{:?}</td><td>{:?}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    escape_html(&e.candidate_id),
+                    e.status,
+                    e.pnl_kind,
+                    e.net_profit,
+                    e.attempts,
+                    tx_cell
+                )
+            })
+            .collect()
+    };
+
+    let report_rows: String = if snapshot.recent_reports.is_empty() {
+        "<tr><td colspan=\"5\" class=\"muted\">Waiting for pipeline evaluations...</td></tr>".into()
+    } else {
+        snapshot
+            .recent_reports
+            .iter()
+            .rev()
+            .take(15)
+            .map(|r| {
+                format!(
+                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    r.sequence,
+                    escape_html(&r.source_id.0),
+                    r.strategies_evaluated.len(),
+                    r.approved.len(),
+                    r.rejected.len()
+                )
+            })
+            .collect()
+    };
+
+    let advisory_rows: String = if snapshot.recent_advisory.is_empty() {
+        "<tr><td colspan=\"4\" class=\"muted\">No advisory signals yet</td></tr>".into()
+    } else {
+        snapshot
+            .recent_advisory
+            .iter()
+            .rev()
+            .take(15)
+            .map(|a| {
+                format!(
+                    "<tr><td>{}</td><td>{:.2}</td><td>{}</td><td>{}</td></tr>",
+                    escape_html(&a.candidate_id),
+                    a.advisory_score,
+                    if a.anomaly_detected { "YES" } else { "no" },
+                    escape_html(&a.rationale)
+                )
+            })
+            .collect()
+    };
+
     format!(
         "<!DOCTYPE html>
 <html lang=\"en\">
@@ -252,38 +463,171 @@ pub fn render_dashboard_html(snapshot: &DashboardSnapshot) -> String {
 <meta charset=\"utf-8\">
 <title>Meridian — Monitoring &amp; Risk Dashboard</title>
 <style>
-body {{ font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; margin: 24px; }}
-.grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }}
-.card {{ background: #1e293b; border-radius: 8px; padding: 16px; }}
-table {{ width: 100%; border-collapse: collapse; font-size: 14px; }}
-th, td {{ text-align: left; padding: 6px 8px; border-bottom: 1px solid #334155; }}
+:root {{ --bg: #0b1120; --card: #131c31; --border: #23304c; --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --ok: #22c55e; --danger: #ef4444; }}
+* {{ box-sizing: border-box; }}
+body {{ font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 24px; }}
+header {{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }}
+h1 {{ margin: 0; font-size: 24px; letter-spacing: -0.02em; }}
+h2 {{ margin: 0 0 12px 0; font-size: 16px; color: var(--accent); }}
+.meta {{ color: var(--muted); font-size: 14px; margin-top: 4px; }}
+.grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; margin-bottom: 16px; }}
+.card {{ background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; overflow-x: auto; }}
+table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+th, td {{ text-align: left; padding: 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }}
+th {{ color: var(--muted); font-weight: 600; }}
+a {{ color: var(--accent); text-decoration: none; }}
+a:hover {{ text-decoration: underline; }}
+.muted {{ color: var(--muted); }}
+.badge {{ padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }}
+.badge-ok {{ background: rgba(34,197,94,0.15); color: var(--ok); }}
+.badge-muted {{ background: rgba(148,163,184,0.15); color: var(--muted); }}
+.btn {{ border: 1px solid var(--border); background: #1e293b; color: var(--text); padding: 8px 14px; border-radius: 6px; cursor: pointer; font-weight: 600; }}
+.btn:hover {{ filter: brightness(1.15); }}
+.btn-sm {{ padding: 4px 10px; font-size: 12px; }}
+.btn-danger {{ background: rgba(239,68,68,0.2); border-color: var(--danger); color: #fca5a5; }}
+.btn-safe {{ background: rgba(34,197,94,0.2); border-color: var(--ok); color: #86efac; }}
 </style>
 </head>
 <body>
-<h1>Meridian Control Plane</h1>
-<p>Mode: <strong>{:?}</strong> | Kill Switch: <strong>{}</strong> | Generated: {}</p>
+<header>
+  <div>
+    <h1>Meridian Control Plane</h1>
+    <div class=\"meta\" id=\"status-meta\">Mode: <strong>{:?}</strong> | Kill Switch: <strong>{}</strong> | Updated: {} | Auto-refresh: 3s</div>
+  </div>
+  <div>
+    <button id=\"ks-btn\" class=\"{}\" onclick=\"toggleKillSwitch({})\">{}</button>
+  </div>
+</header>
+
 <div class=\"grid\">
   <div class=\"card\">
     <h2>Strategies</h2>
-    <table><thead><tr><th>ID</th><th>Name</th><th>Kind</th><th>State</th></tr></thead><tbody>{}</tbody></table>
+    <table><thead><tr><th>ID</th><th>Name</th><th>Kind</th><th>State</th><th>Action</th></tr></thead><tbody id=\"strategies-body\">{}</tbody></table>
   </div>
   <div class=\"card\">
-    <h2>Balances</h2>
-    <table><thead><tr><th>Asset</th><th>Available</th><th>Reserved</th><th>Total</th></tr></thead><tbody>{}</tbody></table>
+    <h2>Balances (Stroops / Base Units)</h2>
+    <table><thead><tr><th>Asset</th><th>Available</th><th>Reserved</th><th>Total</th></tr></thead><tbody id=\"balances-body\">{}</tbody></table>
   </div>
   <div class=\"card\">
-    <h2>Portfolio Risk</h2>
-    <p>Exposure: {} / {}</p>
-    <p>Active Reservations: {} / {}</p>
-    <p>Realized Daily PnL: {} (Max Drawdown: {})</p>
-    <p>Paper PnL Total: {}</p>
+    <h2>Portfolio Risk &amp; Totals</h2>
+    <div id=\"risk-summary\">
+      <p>Exposure: <strong>{}</strong> / {}</p>
+      <p>Active Reservations: <strong>{}</strong> / {}</p>
+      <p>Realized Daily PnL: <strong>{}</strong> (Max Drawdown: {})</p>
+      <p>Paper PnL Total: <strong>{}</strong></p>
+    </div>
   </div>
 </div>
+
+<div class=\"grid\">
+  <div class=\"card\">
+    <h2>Per-Strategy Profit Breakdown</h2>
+    <table><thead><tr><th>Strategy</th><th>Paper PnL</th><th>Realized PnL</th><th>Executions</th></tr></thead><tbody id=\"pnl-body\">{}</tbody></table>
+  </div>
+  <div class=\"card\">
+    <h2>Active Capital Reservations</h2>
+    <table><thead><tr><th>ID</th><th>Strategy</th><th>Asset</th><th>Amount</th><th>Expires</th></tr></thead><tbody id=\"reservations-body\">{}</tbody></table>
+  </div>
+</div>
+
+<div class=\"grid\">
+  <div class=\"card\">
+    <h2>Execution History</h2>
+    <table><thead><tr><th>Candidate</th><th>Status</th><th>PnL Kind</th><th>Net Profit</th><th>Attempts</th><th>Tx</th></tr></thead><tbody id=\"executions-body\">{}</tbody></table>
+  </div>
+  <div class=\"card\">
+    <h2>Recent Pipeline Activity</h2>
+    <table><thead><tr><th>Ledger Seq</th><th>Source</th><th>Strategies</th><th>Approved</th><th>Rejected</th></tr></thead><tbody id=\"reports-body\">{}</tbody></table>
+  </div>
+</div>
+
+<div class=\"card\">
+  <h2>Advisory AI Signals (Read-Only Ranking &amp; Anomaly Detection)</h2>
+  <table><thead><tr><th>Candidate</th><th>Score</th><th>Anomaly</th><th>Rationale</th></tr></thead><tbody id=\"advisory-body\">{}</tbody></table>
+</div>
+
+<script>
+let ksActive = {};
+function esc(s) {{
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;');
+}}
+async function toggleKillSwitch(currentlyActive) {{
+  const endpoint = currentlyActive ? '/api/kill-switch/off' : '/api/kill-switch/on';
+  await fetch(endpoint, {{ method: 'POST' }});
+  await refreshDashboard();
+}}
+async function toggleStrategy(id, action) {{
+  await fetch('/api/strategies/' + encodeURIComponent(id) + '/' + action, {{ method: 'POST' }});
+  await refreshDashboard();
+}}
+async function refreshDashboard() {{
+  try {{
+    const res = await fetch('/api/status');
+    if (!res.ok) return;
+    const d = await res.json();
+    ksActive = !!d.kill_switch_active;
+    document.getElementById('status-meta').innerHTML =
+      'Mode: <strong>' + esc(d.execution_mode) + '</strong> | Kill Switch: <strong>' +
+      (ksActive ? 'ACTIVE (HALTED)' : 'DISARMED') + '</strong> | Updated: ' + esc(d.generated_at_unix) + ' | Auto-refresh: 3s';
+    const ksBtn = document.getElementById('ks-btn');
+    ksBtn.textContent = ksActive ? 'Disarm Kill Switch' : 'Arm Kill Switch';
+    ksBtn.className = ksActive ? 'btn btn-safe' : 'btn btn-danger';
+    ksBtn.onclick = () => toggleKillSwitch(ksActive);
+
+    document.getElementById('strategies-body').innerHTML = (d.strategies || []).map(s =>
+      '<tr><td>' + esc(s.id) + '</td><td>' + esc(s.name) + '</td><td>' + esc(s.kind) +
+      '</td><td><span class=\"badge ' + (s.enabled ? 'badge-ok' : 'badge-muted') + '\">' +
+      (s.enabled ? 'enabled' : 'disabled') + '</span></td><td><button class=\"btn btn-sm\" onclick=\"toggleStrategy(\'' +
+      esc(s.id) + '\',\'' + (s.enabled ? 'disable' : 'enable') + '\')\">' + (s.enabled ? 'Disable' : 'Enable') + '</button></td></tr>'
+    ).join('');
+
+    document.getElementById('balances-body').innerHTML = (d.balances || []).map(b =>
+      '<tr><td>' + esc(b.asset) + '</td><td>' + b.available + '</td><td>' + b.reserved + '</td><td>' + b.total + '</td></tr>'
+    ).join('');
+
+    const r = d.portfolio_risk || {{}};
+    document.getElementById('risk-summary').innerHTML =
+      '<p>Exposure: <strong>' + r.total_reserved + '</strong> / ' + r.max_total_exposure + '</p>' +
+      '<p>Active Reservations: <strong>' + r.active_reservations + '</strong> / ' + r.max_concurrent_reservations + '</p>' +
+      '<p>Realized Daily PnL: <strong>' + r.realized_daily_pnl + '</strong> (Max Drawdown: ' + r.max_daily_drawdown + ')</p>' +
+      '<p>Paper PnL Total: <strong>' + d.paper_pnl_total + '</strong></p>';
+
+    document.getElementById('pnl-body').innerHTML = (d.strategy_pnl || []).map(p =>
+      '<tr><td>' + esc(p.strategy_id) + '</td><td>' + p.paper_pnl + '</td><td>' + p.realized_pnl + '</td><td>' + p.executions_count + '</td></tr>'
+    ).join('');
+
+    const resRows = d.active_reservations || [];
+    document.getElementById('reservations-body').innerHTML = resRows.length ? resRows.map(x =>
+      '<tr><td>' + esc(x.reservation_id) + '</td><td>' + esc(x.strategy_id) + '</td><td>' + esc(x.asset) + '</td><td>' + x.amount + '</td><td>' + x.expires_at_unix + '</td></tr>'
+    ).join('') : '<tr><td colspan=\"5\" class=\"muted\">No active capital reservations</td></tr>';
+
+    const execs = (d.recent_executions || []).slice().reverse();
+    document.getElementById('executions-body').innerHTML = execs.length ? execs.map(e => {{
+      const tx = e.tx_hash ? '<a href=\"https://stellar.expert/explorer/testnet/tx/' + esc(e.tx_hash) + '\" target=\"_blank\" rel=\"noopener\">' + esc(e.tx_hash.slice(0,12)) + '</a>' : '<span class=\"muted\">sim-only</span>';
+      return '<tr><td>' + esc(e.candidate_id) + '</td><td>' + esc(e.status) + '</td><td>' + esc(e.pnl_kind) + '</td><td>' + e.net_profit + '</td><td>' + e.attempts + '</td><td>' + tx + '</td></tr>';
+    }}).join('') : '<tr><td colspan=\"6\" class=\"muted\">No executions recorded yet</td></tr>';
+
+    const reps = (d.recent_reports || []).slice().reverse().slice(0, 15);
+    document.getElementById('reports-body').innerHTML = reps.length ? reps.map(rep =>
+      '<tr><td>' + rep.sequence + '</td><td>' + esc(rep.source_id) + '</td><td>' + (rep.strategies_evaluated || []).length + '</td><td>' + (rep.approved || []).length + '</td><td>' + (rep.rejected || []).length + '</td></tr>'
+    ).join('') : '<tr><td colspan=\"5\" class=\"muted\">Waiting for pipeline evaluations...</td></tr>';
+
+    const adv = (d.recent_advisory || []).slice().reverse().slice(0, 15);
+    document.getElementById('advisory-body').innerHTML = adv.length ? adv.map(a =>
+      '<tr><td>' + esc(a.candidate_id) + '</td><td>' + Number(a.advisory_score).toFixed(2) + '</td><td>' + (a.anomaly_detected ? 'YES' : 'no') + '</td><td>' + esc(a.rationale) + '</td></tr>'
+    ).join('') : '<tr><td colspan=\"4\" class=\"muted\">No advisory signals yet</td></tr>';
+  }} catch (_) {{}}
+}}
+setInterval(refreshDashboard, 3000);
+</script>
 </body>
 </html>",
         snapshot.execution_mode,
         ks_label,
         snapshot.generated_at_unix,
+        ks_btn_class,
+        snapshot.kill_switch_active,
+        ks_btn_label,
         strategy_rows,
         balance_rows,
         snapshot.portfolio_risk.total_reserved,
@@ -293,6 +637,12 @@ th, td {{ text-align: left; padding: 6px 8px; border-bottom: 1px solid #334155; 
         snapshot.portfolio_risk.realized_daily_pnl,
         snapshot.portfolio_risk.max_daily_drawdown,
         snapshot.paper_pnl_total,
+        pnl_rows,
+        reservation_rows,
+        execution_rows,
+        report_rows,
+        advisory_rows,
+        snapshot.kill_switch_active,
     )
 }
 

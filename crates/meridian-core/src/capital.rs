@@ -324,6 +324,14 @@ impl CapitalManager {
     pub fn get_reservation(&self, reservation_id: &str) -> Option<&CapitalReservation> {
         self.reservations.get(reservation_id)
     }
+
+    pub fn active_reservations(&self) -> Vec<CapitalReservation> {
+        self.reservations
+            .values()
+            .filter(|r| r.status == ReservationStatus::Active)
+            .cloned()
+            .collect()
+    }
 }
 
 #[cfg(test)]

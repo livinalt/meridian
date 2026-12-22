@@ -243,10 +243,12 @@ cargo run -p meridian-cli --locked -- dashboard --bind 127.0.0.1:8090
 ```
 
 **HTTP Endpoints** (when `--serve` or `dashboard` is active):
-- `GET /` — HTML monitoring dashboard (`render_dashboard_html`)
+- `GET /` — Live auto-refreshing HTML monitoring & control dashboard (interactive kill switch, strategy toggles, balances, per-strategy PnL, active reservations, execution history with Stellar Expert links, pipeline activity, and advisory AI signals)
 - `GET /api/status` (or `/api/dashboard`) — Full JSON `DashboardSnapshot`
 - `POST /api/kill-switch/on` — Arm emergency kill switch
 - `POST /api/kill-switch/off` — Disarm kill switch
+- `POST /api/strategies/<id>/enable` — Enable a strategy at runtime
+- `POST /api/strategies/<id>/disable` — Disable a strategy at runtime
 - `GET /health` — Health check (`{"status":"ok"}`)
 
 ### 4. Staged Execution Workflow
