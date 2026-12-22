@@ -283,10 +283,10 @@ pub fn parse_account_balances(account_json: &Value) -> Result<BTreeMap<AssetId, 
             continue;
         };
         let asset_id = AssetId::new(asset_code);
-        let total = map
+        let total: u128 = map
             .get(&asset_id)
             .copied()
-            .unwrap_or(0)
+            .unwrap_or(0u128)
             .saturating_add(amount);
         map.insert(asset_id, total);
     }
