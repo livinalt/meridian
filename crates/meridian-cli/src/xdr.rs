@@ -97,8 +97,6 @@ pub fn decode_strkey(strkey: &str, expected_version: u8) -> Result<[u8; 32], Str
 pub const STRKEY_VERSION_ACCOUNT_ID: u8 = 6 << 3;
 /// StrKey version byte for `S...` Ed25519 secret seeds (`18 << 3 = 144`).
 pub const STRKEY_VERSION_SEED: u8 = 18 << 3;
-/// StrKey version byte for `C...` Soroban contract IDs (`2 << 3 = 16`).
-pub const STRKEY_VERSION_CONTRACT_ID: u8 = 2 << 3;
 
 /// Extracts the `Transaction` XDR body from an unsigned `TransactionV1Envelope`
 /// (`ENVELOPE_TYPE_TX = 2`, trailing `signatures` count = 0u32).
@@ -106,11 +104,11 @@ pub fn extract_tx_v1_body(unsigned_envelope_xdr: &[u8]) -> Result<&[u8], String>
     if unsigned_envelope_xdr.len() < 8 {
         return Err("unsigned envelope XDR too short".into());
     }
-    if &unsigned_envelope_xdr[..4] != &[0, 0, 0, 2] {
+    if unsigned_envelope_xdr[..4] != [0, 0, 0, 2] {
         return Err("expected ENVELOPE_TYPE_TX (2)".into());
     }
     let sig_len_offset = unsigned_envelope_xdr.len() - 4;
-    if &unsigned_envelope_xdr[sig_len_offset..] != &[0, 0, 0, 0] {
+    if unsigned_envelope_xdr[sig_len_offset..] != [0, 0, 0, 0] {
         return Err("expected unsigned envelope with 0 trailing signatures".into());
     }
     Ok(&unsigned_envelope_xdr[4..sig_len_offset])
@@ -153,14 +151,6 @@ impl XdrEncoder {
     }
 
     pub fn write_u32(&mut self, v: u32) {
-        self.buf.extend_from_slice(&v.to_be_bytes());
-    }
-
-    pub fn write_i32(&mut self, v: i32) {
-        self.buf.extend_from_slice(&v.to_be_bytes());
-    }
-
-    pub fn write_u64(&mut self, v: u64) {
         self.buf.extend_from_slice(&v.to_be_bytes());
     }
 
@@ -230,6 +220,7 @@ impl XdrEncoder {
 
 /// Builds an unsigned Stellar `TransactionEnvelope` (`ENVELOPE_TYPE_TX = 2`) containing
 /// a single `PathPaymentStrictSend` operation for SDEX routing & `simulateTransaction`.
+#[allow(clippy::too_many_arguments)]
 pub fn build_unsigned_path_payment_xdr(
     source_key: &[u8; 32],
     sequence_number: i64,
