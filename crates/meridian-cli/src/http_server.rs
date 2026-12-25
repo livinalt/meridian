@@ -6,11 +6,12 @@ use std::sync::{Arc, Mutex};
 use meridian_core::{
     render_dashboard_html, AssetId, CapitalManager, ControlPlaneState, CustomStrategy,
     CustomStrategySpec, ExecutionCoordinator, ExecutionError, ExecutionMode, ExecutionPolicy,
-    ExecutionRequest, PortfolioRiskPolicy, RiskPolicy, SignedTransaction, SigningPolicy,
-    TransactionSigner,
+    ExecutionRequest, NotificationSettings, PortfolioRiskPolicy, RiskPolicy, SignedTransaction,
+    SigningPolicy, TransactionSigner, UserProfile,
 };
 use serde::Deserialize;
 
+use crate::notify::{dispatch_notification, should_notify};
 use crate::stellar_rpc::{
     current_unix_secs, HorizonMarketDataClient, SorobanExecutionAdapter, StellarTestnetConfig,
 };
@@ -185,6 +186,14 @@ pub fn route_request(
         ("POST", "/api/kill-switch/on") => {
             let mut guard = state.lock().expect("control plane lock poisoned");
             guard.set_kill_switch(true);
+            if should_notify(guard.notification_settings(), "safety") {
+                dispatch_notification(
+                    &mut guard,
+                    "safety",
+                    "Emergency Stop Activated",
+                    "All automated trading and opportunity evaluation has been halted.",
+                );
+            }
             let snap = guard.dashboard_snapshot(current_unix_secs(), tracked_assets);
             let json = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into());
             http_response(200, "OK", "application/json", &json)
@@ -397,11 +406,69 @@ pub fn route_request(
             ) {
                 Ok(rec) => {
                     guard.record_execution(rec.clone());
+                    if should_notify(guard.notification_settings(), "trade") {
+                        dispatch_notification(
+                            &mut guard,
+                            "trade",
+                            "Trade Initiated & Simulated",
+                            &format!(
+                                "Candidate {} simulated (net profit: +{} units).",
+                                rec.candidate_id, rec.net_profit
+                            ),
+                        );
+                    }
                     let json = serde_json::to_string_pretty(&rec).unwrap_or_else(|_| "{}".into());
                     http_response(201, "Created", "application/json", &json)
                 }
                 Err(err) => json_error(400, "Bad Request", &err.to_string()),
             }
+        }
+        ("POST", "/api/profile") => {
+            let profile: UserProfile = match serde_json::from_str(body) {
+                Ok(p) => p,
+                Err(err) => return json_error(400, "Bad Request", &err.to_string()),
+            };
+            let mut guard = state.lock().expect("control plane lock poisoned");
+            if let Err(err) = guard.update_user_profile(profile) {
+                return json_error(400, "Bad Request", &err.to_string());
+            }
+            let snap = guard.dashboard_snapshot(current_unix_secs(), tracked_assets);
+            let json = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into());
+            http_response(200, "OK", "application/json", &json)
+        }
+        ("POST", "/api/notifications/settings") => {
+            let settings: NotificationSettings = match serde_json::from_str(body) {
+                Ok(s) => s,
+                Err(err) => return json_error(400, "Bad Request", &err.to_string()),
+            };
+            let mut guard = state.lock().expect("control plane lock poisoned");
+            guard.update_notification_settings(settings);
+            let snap = guard.dashboard_snapshot(current_unix_secs(), tracked_assets);
+            let json = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into());
+            http_response(200, "OK", "application/json", &json)
+        }
+        ("POST", "/api/notifications/read-all") => {
+            let mut guard = state.lock().expect("control plane lock poisoned");
+            guard.mark_all_notifications_read();
+            let snap = guard.dashboard_snapshot(current_unix_secs(), tracked_assets);
+            let json = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into());
+            http_response(200, "OK", "application/json", &json)
+        }
+        ("POST", "/api/notifications/test") => {
+            let mut guard = state.lock().expect("control plane lock poisoned");
+            let delivered = dispatch_notification(
+                &mut guard,
+                "system",
+                "Test Alert from Meridian",
+                "Your notification channels are connected and synced.",
+            );
+            let snap = guard.dashboard_snapshot(current_unix_secs(), tracked_assets);
+            let payload = serde_json::json!({
+                "delivered_channels": delivered,
+                "snapshot": snap,
+            });
+            let json = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into());
+            http_response(200, "OK", "application/json", &json)
         }
         ("POST", "/api/risk-policy") => {
             let policy: RiskPolicy = match serde_json::from_str(body) {

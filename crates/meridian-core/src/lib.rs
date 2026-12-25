@@ -21,8 +21,9 @@ pub use advisory::{
 };
 pub use api::{
     render_dashboard_html, AssetBalanceView, ControlPlaneError, ControlPlaneState,
-    DashboardSnapshot, MarketPoolView, PortfolioRiskView, PortfolioView, PricePoint,
-    StrategyPnlView,
+    DashboardSnapshot, MarketPoolView, NotificationSettings, NotificationSettingsView,
+    PlatformNotification, PortfolioRiskView, PortfolioView, PricePoint, StrategyPnlView,
+    UserProfile,
 };
 pub use capital::{
     CapitalError, CapitalManager, CapitalReservation, PortfolioRiskPolicy, ReservationStatus,

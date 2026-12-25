@@ -2,9 +2,11 @@ import { ChangeEvent, FormEvent, ReactNode, useEffect, useState } from 'react';
 import {
   ArrowUpRight,
   ArrowsLeftRight,
+  Bell,
   ChartLineDown,
   CheckCircle,
   CurrencyCircleDollar,
+  Gear,
   House,
   Lightning,
   Plus,
@@ -14,12 +16,13 @@ import {
   Sparkle,
   TrendUp,
   UploadSimple,
+  UserCircle,
   Wallet,
   X,
 } from '@phosphor-icons/react';
 import type { DashboardSnapshot } from './types';
 
-type Tab = 'overview' | 'opportunities' | 'strategies' | 'portfolio' | 'safety';
+type Tab = 'overview' | 'opportunities' | 'strategies' | 'portfolio' | 'safety' | 'profile';
 type Preset = 'conservative' | 'balanced' | 'aggressive';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '';
@@ -124,6 +127,7 @@ export default function App() {
   const [strategyModalOpen, setStrategyModalOpen] = useState(false);
   const [strategyModalTab, setStrategyModalTab] = useState<'form' | 'json'>('form');
   const [tradeModalOpen, setTradeModalOpen] = useState(false);
+  const [notifModalOpen, setNotifModalOpen] = useState(false);
 
   // Advanced custom strategy form state
   const [stratId, setStratId] = useState('');
@@ -165,6 +169,25 @@ export default function App() {
   const [maxAge, setMaxAge] = useState('');
   const [maxDailyLoss, setMaxDailyLoss] = useState('');
 
+  // Profile & Notification Settings state
+  const [profName, setProfName] = useState('');
+  const [profEmail, setProfEmail] = useState('');
+  const [profAuth, setProfAuth] = useState('stellar_wallet');
+  const [profNetwork, setProfNetwork] = useState('stellar-testnet');
+  const [inAppEnabled, setInAppEnabled] = useState(true);
+  const [tgEnabled, setTgEnabled] = useState(false);
+  const [tgToken, setTgToken] = useState('');
+  const [tgChatId, setTgChatId] = useState('');
+  const [waEnabled, setWaEnabled] = useState(false);
+  const [waNumber, setWaNumber] = useState('');
+  const [waWebhook, setWaWebhook] = useState('');
+  const [emailEnabled, setEmailEnabled] = useState(false);
+  const [emailAddr, setEmailAddr] = useState('');
+  const [emailWebhook, setEmailWebhook] = useState('');
+  const [notifyOpp, setNotifyOpp] = useState(true);
+  const [notifyTrade, setNotifyTrade] = useState(true);
+  const [notifyKill, setNotifyKill] = useState(true);
+
   async function fetchStatus() {
     try {
       const res = await fetch(`${API_BASE}/api/status`);
@@ -173,6 +196,24 @@ export default function App() {
       setData(snap);
       if (!selectedStrategyId && snap.strategies.length > 0) {
         setSelectedStrategyId(snap.strategies[0].id);
+      }
+      if (!profName && snap.user_profile) {
+        setProfName(snap.user_profile.display_name);
+        setProfEmail(snap.user_profile.email);
+        setProfAuth(snap.user_profile.auth_provider);
+        setProfNetwork(snap.user_profile.default_network);
+      }
+      if (snap.notification_settings && !tgChatId && !waNumber && !emailAddr) {
+        setInAppEnabled(snap.notification_settings.in_app_enabled);
+        setTgEnabled(snap.notification_settings.telegram_enabled);
+        setTgChatId(snap.notification_settings.telegram_chat_id || '');
+        setWaEnabled(snap.notification_settings.whatsapp_enabled);
+        setWaNumber(snap.notification_settings.whatsapp_number || '');
+        setEmailEnabled(snap.notification_settings.email_enabled);
+        setEmailAddr(snap.notification_settings.email_address || '');
+        setNotifyOpp(snap.notification_settings.notify_on_opportunity);
+        setNotifyTrade(snap.notification_settings.notify_on_trade);
+        setNotifyKill(snap.notification_settings.notify_on_kill_switch);
       }
       if (!maxTrade) {
         setMaxTrade(String(snap.trade_risk_policy.max_trade_notional));
@@ -400,6 +441,71 @@ export default function App() {
     }
   }
 
+  async function handleSaveProfile(e: FormEvent) {
+    e.preventDefault();
+    try {
+      await postJson('/api/profile', {
+        display_name: profName.trim(),
+        email: profEmail.trim(),
+        auth_provider: profAuth,
+        default_network: profNetwork,
+        preferred_currency: 'XLM',
+      });
+      setNotice({ kind: 'ok', text: 'Profile and account settings saved.' });
+      await fetchStatus();
+    } catch (err) {
+      setNotice({ kind: 'error', text: (err as Error).message });
+    }
+  }
+
+  async function handleSaveNotifications(e: FormEvent) {
+    e.preventDefault();
+    try {
+      await postJson('/api/notifications/settings', {
+        in_app_enabled: inAppEnabled,
+        telegram_enabled: tgEnabled,
+        telegram_bot_token: tgToken.trim() || null,
+        telegram_chat_id: tgChatId.trim() || null,
+        email_enabled: emailEnabled,
+        email_address: emailAddr.trim() || null,
+        email_webhook_url: emailWebhook.trim() || null,
+        whatsapp_enabled: waEnabled,
+        whatsapp_number: waNumber.trim() || null,
+        whatsapp_webhook_url: waWebhook.trim() || null,
+        notify_on_opportunity: notifyOpp,
+        notify_on_trade: notifyTrade,
+        notify_on_kill_switch: notifyKill,
+      });
+      setNotice({ kind: 'ok', text: 'Notification channels synced and saved.' });
+      await fetchStatus();
+    } catch (err) {
+      setNotice({ kind: 'error', text: (err as Error).message });
+    }
+  }
+
+  async function handleSendTestAlert() {
+    try {
+      const res = await postJson('/api/notifications/test');
+      const channels: string[] = res.delivered_channels || [];
+      setNotice({
+        kind: 'ok',
+        text: `Test alert dispatched (${channels.length ? channels.join(', ') : 'in_app'}).`,
+      });
+      await fetchStatus();
+    } catch (err) {
+      setNotice({ kind: 'error', text: (err as Error).message });
+    }
+  }
+
+  async function handleMarkAllRead() {
+    try {
+      await postJson('/api/notifications/read-all');
+      await fetchStatus();
+    } catch (err) {
+      setNotice({ kind: 'error', text: (err as Error).message });
+    }
+  }
+
   async function handleSimulateOpportunity(candidateId: string) {
     try {
       const rec = await postJson('/api/opportunities/simulate', {
@@ -532,6 +638,7 @@ export default function App() {
     { id: 'strategies', label: 'Strategies', icon: <Lightning size={18} weight="bold" /> },
     { id: 'portfolio', label: 'Portfolio', icon: <Wallet size={18} weight="bold" /> },
     { id: 'safety', label: 'Risk & Safety', icon: <ShieldCheck size={18} weight="bold" /> },
+    { id: 'profile', label: 'Profile & Alerts', icon: <Gear size={18} weight="bold" /> },
   ];
 
   return (
@@ -572,6 +679,25 @@ export default function App() {
               </option>
             ))}
           </select>
+          <button
+            className="icon-btn"
+            onClick={() => setNotifModalOpen(true)}
+            aria-label="Notifications"
+            title="Notifications"
+          >
+            <Bell size={18} weight="bold" />
+            {data.unread_notifications > 0 && (
+              <span className="notif-dot">{data.unread_notifications}</span>
+            )}
+          </button>
+          <button
+            className="icon-btn"
+            onClick={() => setTab('profile')}
+            aria-label="Profile & Settings"
+            title={data.user_profile?.display_name || 'Profile & Settings'}
+          >
+            <UserCircle size={20} weight="bold" />
+          </button>
           <button
             className={`btn ${data.kill_switch_active ? 'btn-safe' : 'btn-danger'}`}
             onClick={handleKillSwitch}
@@ -1396,6 +1522,140 @@ export default function App() {
               </div>
             </div>
           )}
+
+          {tab === 'profile' && (
+            <div className="page-grid">
+              <div className="card">
+                <div className="card-head">
+                  <h2 className="card-title">User Profile &amp; Account Connection</h2>
+                  <span className="badge badge-ok">{profAuth}</span>
+                </div>
+                <form onSubmit={handleSaveProfile}>
+                  <div className="form-grid">
+                    <label>
+                      Display Name
+                      <input value={profName} onChange={(e) => setProfName(e.target.value)} required />
+                    </label>
+                    <label>
+                      Email Address
+                      <input type="email" value={profEmail} onChange={(e) => setProfEmail(e.target.value)} placeholder="you@example.com" />
+                    </label>
+                    <label>
+                      Wallet / Auth Method
+                      <select value={profAuth} onChange={(e) => setProfAuth(e.target.value)}>
+                        <option value="stellar_wallet">Direct Stellar Wallet (G...)</option>
+                        <option value="privy_embedded">Privy Embedded Wallet (Optional)</option>
+                        <option value="passkey_local">Local Keystore</option>
+                      </select>
+                    </label>
+                    <label>
+                      Default Network
+                      <select value={profNetwork} onChange={(e) => setProfNetwork(e.target.value)}>
+                        <option value="stellar-testnet">Stellar Testnet</option>
+                        <option value="stellar-mainnet">Stellar Mainnet</option>
+                      </select>
+                    </label>
+                  </div>
+                  <p className="muted" style={{ fontSize: 12, marginTop: 12 }}>
+                    Note: Meridian currently connects directly to Stellar Testnet wallets without
+                    requiring Privy. If you enable Privy later for social/email login, your profile
+                    preference is already tracked here.
+                  </p>
+                  <div className="form-actions">
+                    <button className="btn btn-lime" type="submit">
+                      <CheckCircle size={15} weight="bold" />
+                      Save Profile
+                    </button>
+                  </div>
+                </form>
+              </div>
+
+              <div className="card">
+                <div className="card-head">
+                  <h2 className="card-title">Notifications (In-App, Telegram, WhatsApp, Email)</h2>
+                  <button type="button" className="btn btn-sm" onClick={handleSendTestAlert}>
+                    <Bell size={14} weight="bold" />
+                    Send Test Alert
+                  </button>
+                </div>
+                <form onSubmit={handleSaveNotifications}>
+                  <div className="toggle-row">
+                    <span>In-App Platform Notifications</span>
+                    <input type="checkbox" checked={inAppEnabled} onChange={(e) => setInAppEnabled(e.target.checked)} />
+                  </div>
+                  <div className="toggle-row">
+                    <span>Telegram Bot Alerts {data.notification_settings?.telegram_configured ? '(Token saved)' : ''}</span>
+                    <input type="checkbox" checked={tgEnabled} onChange={(e) => setTgEnabled(e.target.checked)} />
+                  </div>
+                  {tgEnabled && (
+                    <div className="form-grid" style={{ margin: '12px 0' }}>
+                      <label>
+                        Telegram Bot Token
+                        <input type="password" value={tgToken} onChange={(e) => setTgToken(e.target.value)} placeholder="123456:ABC..." />
+                      </label>
+                      <label>
+                        Telegram Chat ID
+                        <input value={tgChatId} onChange={(e) => setTgChatId(e.target.value)} placeholder="987654321" />
+                      </label>
+                    </div>
+                  )}
+
+                  <div className="toggle-row">
+                    <span>WhatsApp Webhook Alerts {data.notification_settings?.whatsapp_webhook_configured ? '(Configured)' : ''}</span>
+                    <input type="checkbox" checked={waEnabled} onChange={(e) => setWaEnabled(e.target.checked)} />
+                  </div>
+                  {waEnabled && (
+                    <div className="form-grid" style={{ margin: '12px 0' }}>
+                      <label>
+                        WhatsApp Number
+                        <input value={waNumber} onChange={(e) => setWaNumber(e.target.value)} placeholder="+15551234567" />
+                      </label>
+                      <label>
+                        WhatsApp Webhook URL (e.g. Twilio / Meta relay)
+                        <input value={waWebhook} onChange={(e) => setWaWebhook(e.target.value)} placeholder="https://..." />
+                      </label>
+                    </div>
+                  )}
+
+                  <div className="toggle-row">
+                    <span>Email Webhook Alerts {data.notification_settings?.email_webhook_configured ? '(Configured)' : ''}</span>
+                    <input type="checkbox" checked={emailEnabled} onChange={(e) => setEmailEnabled(e.target.checked)} />
+                  </div>
+                  {emailEnabled && (
+                    <div className="form-grid" style={{ margin: '12px 0' }}>
+                      <label>
+                        Recipient Email
+                        <input type="email" value={emailAddr} onChange={(e) => setEmailAddr(e.target.value)} placeholder="alerts@example.com" />
+                      </label>
+                      <label>
+                        Email Relay Webhook URL
+                        <input value={emailWebhook} onChange={(e) => setEmailWebhook(e.target.value)} placeholder="https://..." />
+                      </label>
+                    </div>
+                  )}
+
+                  <div className="toggle-row">
+                    <span>Alert on New Market Opportunities</span>
+                    <input type="checkbox" checked={notifyOpp} onChange={(e) => setNotifyOpp(e.target.checked)} />
+                  </div>
+                  <div className="toggle-row">
+                    <span>Alert on Trade Execution / Simulation</span>
+                    <input type="checkbox" checked={notifyTrade} onChange={(e) => setNotifyTrade(e.target.checked)} />
+                  </div>
+                  <div className="toggle-row">
+                    <span>Alert on Emergency Stop Trigger</span>
+                    <input type="checkbox" checked={notifyKill} onChange={(e) => setNotifyKill(e.target.checked)} />
+                  </div>
+
+                  <div className="form-actions">
+                    <button className="btn btn-lime" type="submit">
+                      Save Notification Settings
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
         </main>
       </div>
 
@@ -1633,6 +1893,57 @@ export default function App() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: In-App Notifications Center */}
+      {notifModalOpen && (
+        <div className="modal-backdrop" onClick={() => setNotifModalOpen(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="card-head">
+              <h2 className="card-title">Platform Notifications</h2>
+              <div className="chip-group">
+                <button className="chip" onClick={handleMarkAllRead}>
+                  Mark all read
+                </button>
+                <button className="arrow-badge" onClick={() => setNotifModalOpen(false)} aria-label="Close">
+                  <X size={16} weight="bold" />
+                </button>
+              </div>
+            </div>
+            <div className="tx-list">
+              {(data.notifications || []).length === 0 ? (
+                <p className="muted">No notifications yet. Trigger a test alert or initiate a trade.</p>
+              ) : (
+                [...data.notifications].reverse().map((n) => (
+                  <div key={n.id} className="tx-item">
+                    <div>
+                      <div className="tx-title">
+                        {n.title}{' '}
+                        {!n.read && <span className="badge badge-ok" style={{ marginLeft: 6 }}>new</span>}
+                      </div>
+                      <div className="tx-sub wrap-cell">{n.message}</div>
+                      <div className="tx-sub">
+                        Channels: {(n.delivered_channels || []).join(', ') || 'in_app'}
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="form-actions">
+              <button
+                className="btn btn-lime"
+                onClick={() => {
+                  setNotifModalOpen(false);
+                  setTab('profile');
+                }}
+              >
+                <Gear size={15} weight="bold" />
+                Configure Telegram / WhatsApp / Email
+              </button>
+            </div>
           </div>
         </div>
       )}

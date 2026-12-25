@@ -75,12 +75,103 @@ pub struct PricePoint {
     pub price: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserProfile {
+    pub display_name: String,
+    pub email: String,
+    pub auth_provider: String,
+    pub default_network: String,
+    pub preferred_currency: String,
+}
+
+impl Default for UserProfile {
+    fn default() -> Self {
+        Self {
+            display_name: "Stellar Trader".into(),
+            email: String::new(),
+            auth_provider: "stellar_wallet".into(),
+            default_network: "stellar-testnet".into(),
+            preferred_currency: "XLM".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationSettings {
+    pub in_app_enabled: bool,
+    pub telegram_enabled: bool,
+    pub telegram_bot_token: Option<String>,
+    pub telegram_chat_id: Option<String>,
+    pub email_enabled: bool,
+    pub email_address: Option<String>,
+    pub email_webhook_url: Option<String>,
+    pub whatsapp_enabled: bool,
+    pub whatsapp_number: Option<String>,
+    pub whatsapp_webhook_url: Option<String>,
+    pub notify_on_opportunity: bool,
+    pub notify_on_trade: bool,
+    pub notify_on_kill_switch: bool,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self {
+            in_app_enabled: true,
+            telegram_enabled: false,
+            telegram_bot_token: None,
+            telegram_chat_id: None,
+            email_enabled: false,
+            email_address: None,
+            email_webhook_url: None,
+            whatsapp_enabled: false,
+            whatsapp_number: None,
+            whatsapp_webhook_url: None,
+            notify_on_opportunity: true,
+            notify_on_trade: true,
+            notify_on_kill_switch: true,
+        }
+    }
+}
+
+/// Safe UI view of `NotificationSettings` that masks secret bot tokens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationSettingsView {
+    pub in_app_enabled: bool,
+    pub telegram_enabled: bool,
+    pub telegram_configured: bool,
+    pub telegram_chat_id: Option<String>,
+    pub email_enabled: bool,
+    pub email_address: Option<String>,
+    pub email_webhook_configured: bool,
+    pub whatsapp_enabled: bool,
+    pub whatsapp_number: Option<String>,
+    pub whatsapp_webhook_configured: bool,
+    pub notify_on_opportunity: bool,
+    pub notify_on_trade: bool,
+    pub notify_on_kill_switch: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlatformNotification {
+    pub id: String,
+    pub created_at_unix: u64,
+    pub title: String,
+    pub message: String,
+    pub category: String,
+    pub read: bool,
+    pub delivered_channels: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DashboardSnapshot {
     pub generated_at_unix: u64,
     pub kill_switch_active: bool,
     pub execution_mode: ExecutionMode,
     pub active_portfolio_id: String,
+    pub user_profile: UserProfile,
+    pub notification_settings: NotificationSettingsView,
+    pub notifications: Vec<PlatformNotification>,
+    pub unread_notifications: usize,
     pub portfolios: Vec<PortfolioView>,
     pub strategies: Vec<StrategyDescriptor>,
     pub balances: Vec<AssetBalanceView>,
@@ -121,6 +212,10 @@ pub struct ControlPlaneState {
     registry: StrategyRegistry,
     active_portfolio_id: String,
     portfolios: BTreeMap<String, PortfolioSlot>,
+    user_profile: UserProfile,
+    notification_settings: NotificationSettings,
+    notifications: VecDeque<PlatformNotification>,
+    next_notification_seq: u64,
     risk_policy: RiskPolicy,
     execution_mode: ExecutionMode,
     kill_switch_active: bool,
@@ -153,6 +248,10 @@ impl ControlPlaneState {
             registry,
             active_portfolio_id: "default".into(),
             portfolios,
+            user_profile: UserProfile::default(),
+            notification_settings: NotificationSettings::default(),
+            notifications: VecDeque::with_capacity(MAX_AUDIT_HISTORY),
+            next_notification_seq: 1,
             risk_policy,
             execution_mode: ExecutionMode::Paper,
             kill_switch_active: false,
@@ -163,6 +262,78 @@ impl ControlPlaneState {
             market_pools: Vec::new(),
             price_history: VecDeque::with_capacity(MAX_AUDIT_HISTORY),
             paper_ledger: PaperLedger::new(),
+        }
+    }
+
+    pub fn update_user_profile(&mut self, profile: UserProfile) -> Result<(), ControlPlaneError> {
+        if profile.display_name.trim().is_empty() {
+            return Err(ControlPlaneError::InvalidRequest(
+                "display_name must be non-empty".into(),
+            ));
+        }
+        self.user_profile = profile;
+        Ok(())
+    }
+
+    pub fn notification_settings(&self) -> &NotificationSettings {
+        &self.notification_settings
+    }
+
+    pub fn update_notification_settings(&mut self, mut settings: NotificationSettings) {
+        // Preserve existing bot token if caller omitted it while keeping telegram enabled.
+        if settings
+            .telegram_bot_token
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            settings.telegram_bot_token = self.notification_settings.telegram_bot_token.clone();
+        }
+        if settings
+            .email_webhook_url
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            settings.email_webhook_url = self.notification_settings.email_webhook_url.clone();
+        }
+        if settings
+            .whatsapp_webhook_url
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            settings.whatsapp_webhook_url = self.notification_settings.whatsapp_webhook_url.clone();
+        }
+        self.notification_settings = settings;
+    }
+
+    pub fn push_notification(
+        &mut self,
+        created_at_unix: u64,
+        title: impl Into<String>,
+        message: impl Into<String>,
+        category: impl Into<String>,
+        delivered_channels: Vec<String>,
+    ) -> PlatformNotification {
+        let id = format!("notif-{}", self.next_notification_seq);
+        self.next_notification_seq += 1;
+        let notif = PlatformNotification {
+            id,
+            created_at_unix,
+            title: title.into(),
+            message: message.into(),
+            category: category.into(),
+            read: false,
+            delivered_channels,
+        };
+        if self.notifications.len() == MAX_AUDIT_HISTORY {
+            self.notifications.pop_front();
+        }
+        self.notifications.push_back(notif.clone());
+        notif
+    }
+
+    pub fn mark_all_notifications_read(&mut self) {
+        for n in &mut self.notifications {
+            n.read = true;
         }
     }
 
@@ -532,11 +703,44 @@ impl ControlPlaneState {
             })
             .collect();
 
+        let notification_settings = NotificationSettingsView {
+            in_app_enabled: self.notification_settings.in_app_enabled,
+            telegram_enabled: self.notification_settings.telegram_enabled,
+            telegram_configured: self
+                .notification_settings
+                .telegram_bot_token
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            telegram_chat_id: self.notification_settings.telegram_chat_id.clone(),
+            email_enabled: self.notification_settings.email_enabled,
+            email_address: self.notification_settings.email_address.clone(),
+            email_webhook_configured: self
+                .notification_settings
+                .email_webhook_url
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            whatsapp_enabled: self.notification_settings.whatsapp_enabled,
+            whatsapp_number: self.notification_settings.whatsapp_number.clone(),
+            whatsapp_webhook_configured: self
+                .notification_settings
+                .whatsapp_webhook_url
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            notify_on_opportunity: self.notification_settings.notify_on_opportunity,
+            notify_on_trade: self.notification_settings.notify_on_trade,
+            notify_on_kill_switch: self.notification_settings.notify_on_kill_switch,
+        };
+        let unread_notifications = self.notifications.iter().filter(|n| !n.read).count();
+
         DashboardSnapshot {
             generated_at_unix,
             kill_switch_active: self.kill_switch_active,
             execution_mode: self.execution_mode,
             active_portfolio_id: self.active_portfolio_id.clone(),
+            user_profile: self.user_profile.clone(),
+            notification_settings,
+            notifications: self.notifications.iter().cloned().collect(),
+            unread_notifications,
             portfolios,
             strategies: self.list_strategies(),
             balances: self.list_balances(tracked_assets),

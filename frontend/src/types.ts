@@ -131,11 +131,49 @@ export interface PricePoint {
   price: number;
 }
 
+export interface UserProfile {
+  display_name: string;
+  email: string;
+  auth_provider: string;
+  default_network: string;
+  preferred_currency: string;
+}
+
+export interface NotificationSettingsView {
+  in_app_enabled: boolean;
+  telegram_enabled: boolean;
+  telegram_configured: boolean;
+  telegram_chat_id: string | null;
+  email_enabled: boolean;
+  email_address: string | null;
+  email_webhook_configured: boolean;
+  whatsapp_enabled: boolean;
+  whatsapp_number: string | null;
+  whatsapp_webhook_configured: boolean;
+  notify_on_opportunity: boolean;
+  notify_on_trade: boolean;
+  notify_on_kill_switch: boolean;
+}
+
+export interface PlatformNotification {
+  id: string;
+  created_at_unix: number;
+  title: string;
+  message: string;
+  category: string;
+  read: boolean;
+  delivered_channels: string[];
+}
+
 export interface DashboardSnapshot {
   generated_at_unix: number;
   kill_switch_active: boolean;
   execution_mode: string;
   active_portfolio_id: string;
+  user_profile: UserProfile;
+  notification_settings: NotificationSettingsView;
+  notifications: PlatformNotification[];
+  unread_notifications: number;
   portfolios: PortfolioView[];
   strategies: StrategyDescriptor[];
   balances: AssetBalance[];

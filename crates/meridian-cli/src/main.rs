@@ -1,4 +1,5 @@
 mod http_server;
+mod notify;
 mod signer;
 mod stellar_rpc;
 mod xdr;
@@ -623,10 +624,22 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
                                                 rec.candidate_id, rec.net_profit
                                             );
                                         }
-                                        control
-                                            .lock()
-                                            .expect("lock control plane")
-                                            .record_execution(rec);
+                                        let mut guard = control.lock().expect("lock control plane");
+                                        if crate::notify::should_notify(
+                                            guard.notification_settings(),
+                                            "trade",
+                                        ) {
+                                            crate::notify::dispatch_notification(
+                                                &mut guard,
+                                                "trade",
+                                                "Automated Trade Update",
+                                                &format!(
+                                                    "Candidate {} ({:?}) net profit: +{} units.",
+                                                    rec.candidate_id, rec.status, rec.net_profit
+                                                ),
+                                            );
+                                        }
+                                        guard.record_execution(rec);
                                     }
                                     Err(err) => eprintln!("  execution/simulation failed: {err}"),
                                 }
@@ -636,10 +649,28 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
                     }
                 }
 
-                control
-                    .lock()
-                    .expect("lock control plane")
-                    .record_pipeline_report(report);
+                {
+                    let mut guard = control.lock().expect("lock control plane");
+                    if !report.approved.is_empty()
+                        && crate::notify::should_notify(
+                            guard.notification_settings(),
+                            "opportunity",
+                        )
+                    {
+                        crate::notify::dispatch_notification(
+                            &mut guard,
+                            "opportunity",
+                            "Market Opportunity Found",
+                            &format!(
+                                "Ledger {} found {} opportunity(ies); top net profit: +{} units.",
+                                report.sequence,
+                                report.approved.len(),
+                                report.approved[0].expected_net_profit
+                            ),
+                        );
+                    }
+                    guard.record_pipeline_report(report);
+                }
             }
             Err(err) => {
                 eprintln!("[cycle {cycle}] pipeline halted/rejected: {err}");
