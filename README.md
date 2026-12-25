@@ -1,6 +1,13 @@
 # Meridian
 
-Meridian is a modular, quantitative DeFi opportunity-analysis and execution system. It monitors supported markets, evaluates opportunities using deterministic models, applies shared portfolio and transaction risk controls, and keeps live execution gated behind explicit configuration, simulation, and security checks.
+**Find better DeFi opportunities. Understand the risk. Execute with confidence.**
+
+Meridian is an intelligent, Stellar-native DeFi trading assistant that scans supported markets, identifies potential trading opportunities, calculates fees and risks, and lets users simulate or execute approved trades with transparent risk controls.
+
+- **Explainable Opportunity Engine**: Every opportunity shows expected net profit, estimated costs, and why it passed shared risk checks—with inline AI-assisted anomaly and confidence insights.
+- **User-Controlled Safety**: Choose simple presets (**Conservative**, **Balanced**, **Aggressive**), enforce daily loss and max-trade limits, and halt all activity anytime with the **Emergency Stop**.
+- **Stellar-Native**: Built for Stellar Horizon & Soroban RPC (`Replay`, `Paper`, `Simulation`, and gated `Live` modes).
+- **User Stories & Journey**: See [docs/USER_STORIES.md](docs/USER_STORIES.md) for the end-to-end user journey and 5-section UX architecture.
 
 > [!NOTE]
 > Meridian is not a guaranteed-yield product. Returns are uncertain, strategies can lose money, and small balances may be uneconomic after fees, spreads, slippage, and failed transactions. Live mode is disabled by default.

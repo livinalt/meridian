@@ -79,8 +79,22 @@ export interface PipelineReport {
   evaluated_at_unix: number;
   mode: string;
   strategies_evaluated: string[];
-  approved: Array<{ candidate: { id: string; strategy_id: string }; expected_net_profit: number }>;
-  rejected: Array<{ candidate: { id: string; strategy_id: string }; reason: unknown }>;
+  approved: Array<{
+    candidate: {
+      id: string;
+      strategy_id: string;
+      input_asset: string;
+      output_asset: string;
+      expected_gross_profit: number;
+      estimated_costs: number;
+      confidence: number | null;
+    };
+    expected_net_profit: number;
+  }>;
+  rejected: Array<{
+    candidate: { id: string; strategy_id: string };
+    reason: unknown;
+  }>;
 }
 
 export interface AdvisorySignal {

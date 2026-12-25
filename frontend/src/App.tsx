@@ -1,16 +1,91 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, ReactNode, useEffect, useState } from 'react';
+import {
+  ArrowUpRight,
+  ArrowsLeftRight,
+  ChartLineDown,
+  CheckCircle,
+  CurrencyCircleDollar,
+  House,
+  Lightning,
+  Plus,
+  Power,
+  Pulse,
+  ShieldCheck,
+  Sparkle,
+  TrendUp,
+  Wallet,
+} from '@phosphor-icons/react';
 import type { DashboardSnapshot } from './types';
 
-type Tab = 'overview' | 'strategies' | 'portfolios' | 'advisory';
+type Tab = 'overview' | 'opportunities' | 'strategies' | 'portfolio' | 'safety';
+type Preset = 'conservative' | 'balanced' | 'aggressive';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '';
+const DONUT_COLORS = ['#A4F43D', '#649523', '#7BD92A', '#E2F5C4', '#4B5563'];
+const STROOPS_PER_XLM = 10_000_000;
+
+function formatAmount(amount: number, isOnChain: boolean): string {
+  if (isOnChain) {
+    return (amount / STROOPS_PER_XLM).toLocaleString(undefined, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+  }
+  return amount.toLocaleString();
+}
+
+function greetingForHour(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return 'Good morning.';
+  if (hour < 18) return 'Good afternoon.';
+  return 'Good evening.';
+}
+
+const PRESETS: Record<
+  Preset,
+  {
+    label: string;
+    subtitle: string;
+    max_trade_notional: number;
+    min_expected_net_profit: number;
+    max_data_age_secs: number;
+    max_daily_loss: number;
+  }
+> = {
+  conservative: {
+    label: 'Conservative',
+    subtitle: 'Smaller trade sizes, higher minimum profit buffer, strict daily loss cap.',
+    max_trade_notional: 5_000,
+    min_expected_net_profit: 50,
+    max_data_age_secs: 30,
+    max_daily_loss: 500,
+  },
+  balanced: {
+    label: 'Balanced',
+    subtitle: 'Moderate trade sizes and profit threshold for steady market scanning.',
+    max_trade_notional: 20_000,
+    min_expected_net_profit: 10,
+    max_data_age_secs: 60,
+    max_daily_loss: 2_000,
+  },
+  aggressive: {
+    label: 'Aggressive',
+    subtitle: 'Larger position limits and lower profit floor to capture more spreads.',
+    max_trade_notional: 50_000,
+    min_expected_net_profit: 5,
+    max_data_age_secs: 60,
+    max_daily_loss: 5_000,
+  },
+};
 
 export default function App() {
   const [data, setData] = useState<DashboardSnapshot | null>(null);
   const [tab, setTab] = useState<Tab>('overview');
+  const [chartMode, setChartMode] = useState<'approved' | 'pnl'>('approved');
+  const [showAdvancedBuilder, setShowAdvancedBuilder] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
-  // Create Strategy form state
+  // Advanced custom strategy form state
   const [stratId, setStratId] = useState('');
   const [stratName, setStratName] = useState('');
   const [ruleType, setRuleType] = useState<'spot_spread' | 'price_threshold' | 'pool_liquidity'>('spot_spread');
@@ -25,7 +100,7 @@ export default function App() {
   const [minReserveBase, setMinReserveBase] = useState('50000');
   const [maxFeeBps, setMaxFeeBps] = useState('50');
 
-  // Create Portfolio form state
+  // Connect wallet / portfolio form state
   const [portId, setPortId] = useState('');
   const [portLabel, setPortLabel] = useState('');
   const [portAccount, setPortAccount] = useState('');
@@ -51,7 +126,7 @@ export default function App() {
         setMaxDailyLoss(String(snap.trade_risk_policy.max_daily_loss));
       }
     } catch {
-      // Backend may be starting up
+      // Backend starting up
     }
   }
 
@@ -81,7 +156,9 @@ export default function App() {
       await fetchStatus();
       setNotice({
         kind: 'ok',
-        text: data.kill_switch_active ? 'Kill switch disarmed.' : 'Kill switch ARMED — execution halted.',
+        text: data.kill_switch_active
+          ? 'Emergency Stop disarmed. Monitoring resumed.'
+          : 'Emergency Stop ARMED. All trading is halted.',
       });
     } catch (e) {
       setNotice({ kind: 'error', text: (e as Error).message });
@@ -94,6 +171,28 @@ export default function App() {
       await fetchStatus();
     } catch (e) {
       setNotice({ kind: 'error', text: (e as Error).message });
+    }
+  }
+
+  async function handleApplyPreset(presetKey: Preset) {
+    if (!data) return;
+    const p = PRESETS[presetKey];
+    try {
+      await postJson('/api/risk-policy', {
+        max_trade_notional: p.max_trade_notional,
+        min_expected_net_profit: p.min_expected_net_profit,
+        max_data_age_secs: p.max_data_age_secs,
+        max_daily_loss: p.max_daily_loss,
+        live_enabled: data.trade_risk_policy.live_enabled,
+      });
+      setMaxTrade(String(p.max_trade_notional));
+      setMinProfit(String(p.min_expected_net_profit));
+      setMaxAge(String(p.max_data_age_secs));
+      setMaxDailyLoss(String(p.max_daily_loss));
+      setNotice({ kind: 'ok', text: `Applied ${p.label} trading preference.` });
+      await fetchStatus();
+    } catch (err) {
+      setNotice({ kind: 'error', text: (err as Error).message });
     }
   }
 
@@ -123,8 +222,9 @@ export default function App() {
               expected_edge_bps: Number(edgeBps),
             };
 
+      const createdId = stratId.trim();
       await postJson('/api/strategies', {
-        id: stratId.trim(),
+        id: createdId,
         name: stratName.trim(),
         version: '0.1.0',
         enabled: true,
@@ -141,7 +241,7 @@ export default function App() {
 
       setStratId('');
       setStratName('');
-      setNotice({ kind: 'ok', text: `Created and activated strategy "${stratId.trim()}".` });
+      setNotice({ kind: 'ok', text: `Added strategy "${createdId}" and started monitoring.` });
       await fetchStatus();
     } catch (err) {
       setNotice({ kind: 'error', text: (err as Error).message });
@@ -161,7 +261,7 @@ export default function App() {
       setPortId('');
       setPortLabel('');
       setPortAccount('');
-      setNotice({ kind: 'ok', text: 'Portfolio added and activated.' });
+      setNotice({ kind: 'ok', text: 'Wallet connected and balances synced.' });
       await fetchStatus();
     } catch (err) {
       setNotice({ kind: 'error', text: (err as Error).message });
@@ -188,7 +288,7 @@ export default function App() {
         max_daily_loss: Number(maxDailyLoss),
         live_enabled: data.trade_risk_policy.live_enabled,
       });
-      setNotice({ kind: 'ok', text: 'Risk policy updated.' });
+      setNotice({ kind: 'ok', text: 'Safety limits updated.' });
       await fetchStatus();
     } catch (err) {
       setNotice({ kind: 'error', text: (err as Error).message });
@@ -197,37 +297,129 @@ export default function App() {
 
   if (!data) {
     return (
-      <div className="app">
+      <div className="shell">
         <div className="card">
-          <h2>Connecting to Meridian API...</h2>
+          <h2 className="card-title">Connecting to Meridian...</h2>
           <p className="muted">
-            Ensure <code>meridian-cli</code> is running with <code>--serve --bind 127.0.0.1:8090</code>.
+            Start the backend with <code>cargo run -p meridian-cli -- simulation --testnet --serve --bind 127.0.0.1:8090</code>.
           </p>
         </div>
       </div>
     );
   }
 
+  const activePortfolio = data.portfolios.find((p) => p.id === data.active_portfolio_id);
+  const isOnChain = Boolean(activePortfolio?.account_id);
+  const xlmBalance = data.balances.find((b) => b.asset === 'XLM')?.total ?? 0;
+  const totalAvailable = data.balances.reduce((acc, b) => acc + b.available, 0);
+
+  const exposurePct = data.portfolio_risk.max_total_exposure
+    ? Math.min(100, Math.round((data.portfolio_risk.total_reserved / data.portfolio_risk.max_total_exposure) * 100))
+    : 0;
+  const drawdownUsed = Math.max(0, -data.portfolio_risk.realized_daily_pnl);
+  const drawdownPct = data.portfolio_risk.max_daily_drawdown
+    ? Math.min(100, Math.round((drawdownUsed / data.portfolio_risk.max_daily_drawdown) * 100))
+    : 0;
+
+  const activePreset: Preset =
+    data.trade_risk_policy.max_daily_loss <= 600
+      ? 'conservative'
+      : data.trade_risk_policy.max_daily_loss >= 4_000
+      ? 'aggressive'
+      : 'balanced';
+
+  // Flatten recent approved opportunities with inline AI advisory signals
+  const liveOpportunities = data.recent_reports
+    .slice()
+    .reverse()
+    .flatMap((rep) =>
+      rep.approved.map((opp) => ({
+        sequence: rep.sequence,
+        mode: rep.mode,
+        ...opp,
+        advisory: data.recent_advisory.find((a) => a.candidate_id === opp.candidate.id) || null,
+      }))
+    );
+  const featuredOpportunity = liveOpportunities[0] || null;
+
+  const reportSlice = data.recent_reports.slice(-10);
+  const barPoints = Array.from({ length: 10 }, (_, idx) => {
+    const rep = reportSlice[idx];
+    if (!rep) return { label: `L-${10 - idx}`, val: 0 };
+    const val =
+      chartMode === 'approved'
+        ? rep.approved.length + rep.strategies_evaluated.length
+        : rep.approved.reduce((s, a) => s + Math.max(0, a.expected_net_profit), 0);
+    return { label: String(rep.sequence).slice(-4), val };
+  });
+  const maxBar = Math.max(1, ...barPoints.map((p) => p.val));
+
+  const stratItems = data.strategy_pnl.length
+    ? data.strategy_pnl.map((s) => ({
+        label: s.strategy_id,
+        value: Math.max(1, Math.abs(s.paper_pnl) + Math.abs(s.realized_pnl) + s.executions_count * 10 + 10),
+      }))
+    : data.strategies.map((s) => ({ label: s.id, value: 1 }));
+  const totalWeight = Math.max(1, stratItems.reduce((a, b) => a + b.value, 0));
+
+  let cumulativePct = 0;
+  const donutSegments = stratItems.slice(0, 5).map((item, i) => {
+    const pct = (item.value / totalWeight) * 100;
+    const dashArray = `${pct} ${100 - pct}`;
+    const dashOffset = 25 - cumulativePct;
+    cumulativePct += pct;
+    return {
+      ...item,
+      pct: Math.round(pct),
+      color: DONUT_COLORS[i % DONUT_COLORS.length],
+      dashArray,
+      dashOffset,
+    };
+  });
+
+  const navItems: Array<{ id: Tab; label: string; icon: ReactNode }> = [
+    { id: 'overview', label: 'Overview', icon: <House size={18} weight="bold" /> },
+    { id: 'opportunities', label: 'Opportunities', icon: <Sparkle size={18} weight="bold" /> },
+    { id: 'strategies', label: 'Strategies', icon: <Lightning size={18} weight="bold" /> },
+    { id: 'portfolio', label: 'Portfolio', icon: <Wallet size={18} weight="bold" /> },
+    { id: 'safety', label: 'Risk & Safety', icon: <ShieldCheck size={18} weight="bold" /> },
+  ];
+
   return (
-    <div className="app">
+    <div className="shell">
       <header className="topbar">
         <div className="brand">
-          <h1>Meridian Control Plane</h1>
-          <p>
-            Mode: <strong>{data.execution_mode}</strong> · Active Portfolio:{' '}
-            <strong>{data.active_portfolio_id}</strong> · Ledger Sync:{' '}
-            {data.sources[0]?.detail || 'fixture'}
-          </p>
+          <div className="brand-mark">
+            <Pulse size={18} weight="bold" />
+          </div>
+          <span>Meridian</span>
+          <span className="badge badge-ok" style={{ marginLeft: 4 }}>
+            Testnet
+          </span>
         </div>
-        <div className="topbar-actions">
+
+        <nav className="nav-pills" aria-label="Primary Navigation">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              className={`nav-pill ${tab === item.id ? 'active' : ''}`}
+              onClick={() => setTab(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+
+        <div className="topbar-right">
           <select
             value={data.active_portfolio_id}
             onChange={(e) => handleSelectPortfolio(e.target.value)}
-            aria-label="Active Portfolio"
+            aria-label="Active Wallet"
+            style={{ width: 'auto', minWidth: 160 }}
           >
             {data.portfolios.map((p) => (
               <option key={p.id} value={p.id}>
-                {p.label} ({p.id})
+                {p.label}
               </option>
             ))}
           </select>
@@ -235,489 +427,834 @@ export default function App() {
             className={`btn ${data.kill_switch_active ? 'btn-safe' : 'btn-danger'}`}
             onClick={handleKillSwitch}
           >
-            {data.kill_switch_active ? 'Disarm Kill Switch' : 'Arm Kill Switch'}
+            <Power size={15} weight="bold" />
+            {data.kill_switch_active ? 'Resume Trading' : 'Emergency Stop'}
           </button>
         </div>
       </header>
 
-      {notice && (
-        <div className={`alert ${notice.kind === 'error' ? 'alert-error' : 'alert-ok'}`}>
-          {notice.text}
-        </div>
-      )}
+      <div className="workspace">
+        <aside className="rail" aria-label="Quick Switch">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              className={`rail-btn ${tab === item.id ? 'active' : ''}`}
+              onClick={() => setTab(item.id)}
+              title={item.label}
+              aria-label={item.label}
+            >
+              {item.icon}
+            </button>
+          ))}
+        </aside>
 
-      <div className="kpis">
-        <div className="kpi">
-          <div className="kpi-label">Active Strategies</div>
-          <div className="kpi-value">
-            {data.strategies.filter((s) => s.enabled).length} / {data.strategies.length}
-          </div>
-        </div>
-        <div className="kpi">
-          <div className="kpi-label">Total Reserved</div>
-          <div className="kpi-value">
-            {data.portfolio_risk.total_reserved.toLocaleString()}
-          </div>
-        </div>
-        <div className="kpi">
-          <div className="kpi-label">Realized Daily PnL</div>
-          <div className="kpi-value">{data.portfolio_risk.realized_daily_pnl.toLocaleString()}</div>
-        </div>
-        <div className="kpi">
-          <div className="kpi-label">Paper PnL Total</div>
-          <div className="kpi-value">{data.paper_pnl_total.toLocaleString()}</div>
-        </div>
-        <div className="kpi">
-          <div className="kpi-label">Executions</div>
-          <div className="kpi-value">{data.recent_executions.length}</div>
-        </div>
-      </div>
-
-      <nav className="tabs">
-        <button className={`tab ${tab === 'overview' ? 'active' : ''}`} onClick={() => setTab('overview')}>
-          Overview &amp; Live Activity
-        </button>
-        <button className={`tab ${tab === 'strategies' ? 'active' : ''}`} onClick={() => setTab('strategies')}>
-          Strategies &amp; Builder
-        </button>
-        <button className={`tab ${tab === 'portfolios' ? 'active' : ''}`} onClick={() => setTab('portfolios')}>
-          Portfolios &amp; Stellar Wallets
-        </button>
-        <button className={`tab ${tab === 'advisory' ? 'active' : ''}`} onClick={() => setTab('advisory')}>
-          Advisory AI &amp; Risk Policy
-        </button>
-      </nav>
-
-      {tab === 'overview' && (
-        <>
-          <div className="grid">
-            <div className="card">
-              <h2>Active Portfolio Balances</h2>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Asset</th>
-                    <th>Available</th>
-                    <th>Reserved</th>
-                    <th>Total</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.balances.map((b) => (
-                    <tr key={b.asset}>
-                      <td>{b.asset}</td>
-                      <td>{b.available.toLocaleString()}</td>
-                      <td>{b.reserved.toLocaleString()}</td>
-                      <td>{b.total.toLocaleString()}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+        <main>
+          <div className="page-header">
+            <div className="page-title">
+              <h1>
+                {tab === 'overview'
+                  ? greetingForHour()
+                  : navItems.find((n) => n.id === tab)?.label}
+              </h1>
+              <p>
+                {tab === 'overview'
+                  ? 'Your trading activity and Stellar market opportunities at a glance.'
+                  : `Mode: ${data.execution_mode} · ${data.sources[0]?.detail || 'Stellar Testnet Synced'}`}
+              </p>
             </div>
-
-            <div className="card">
-              <h2>Per-Strategy Profit Breakdown</h2>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Strategy</th>
-                    <th>Paper PnL</th>
-                    <th>Realized PnL</th>
-                    <th>Executions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.strategy_pnl.map((p) => (
-                    <tr key={p.strategy_id}>
-                      <td>{p.strategy_id}</td>
-                      <td>{p.paper_pnl}</td>
-                      <td>{p.realized_pnl}</td>
-                      <td>{p.executions_count}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="chip-group">
+              <button className="btn btn-lime" onClick={() => setTab('opportunities')}>
+                <Sparkle size={15} weight="bold" />
+                Scan Opportunities
+              </button>
+              <button className="btn" onClick={() => setTab('portfolio')}>
+                <Plus size={15} weight="bold" />
+                Connect Wallet
+              </button>
             </div>
           </div>
 
-          <div className="grid">
-            <div className="card">
-              <h2>Active Capital Reservations</h2>
-              <table>
-                <thead>
-                  <tr>
-                    <th>ID</th>
-                    <th>Strategy</th>
-                    <th>Asset</th>
-                    <th>Amount</th>
-                    <th>Expires</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.active_reservations.length === 0 ? (
-                    <tr>
-                      <td colSpan={5} className="muted">
-                        No active capital reservations
-                      </td>
-                    </tr>
-                  ) : (
-                    data.active_reservations.map((r) => (
-                      <tr key={r.reservation_id}>
-                        <td>{r.reservation_id}</td>
-                        <td>{r.strategy_id}</td>
-                        <td>{r.asset}</td>
-                        <td>{r.amount}</td>
-                        <td>{r.expires_at_unix}</td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+          {notice && (
+            <div className={`alert ${notice.kind === 'error' ? 'alert-error' : 'alert-ok'}`}>
+              {notice.text}
             </div>
+          )}
 
-            <div className="card">
-              <h2>Execution History</h2>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Candidate</th>
-                    <th>Status</th>
-                    <th>PnL Kind</th>
-                    <th>Net Profit</th>
-                    <th>Tx</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.recent_executions.length === 0 ? (
-                    <tr>
-                      <td colSpan={5} className="muted">
-                        No executions recorded yet
-                      </td>
-                    </tr>
-                  ) : (
-                    [...data.recent_executions].reverse().map((e) => (
-                      <tr key={e.idempotency_key}>
-                        <td>{e.candidate_id}</td>
-                        <td>{e.status}</td>
-                        <td>{e.pnl_kind}</td>
-                        <td>{e.net_profit}</td>
-                        <td>
-                          {e.tx_hash ? (
-                            <a
-                              href={`https://stellar.expert/explorer/testnet/tx/${e.tx_hash}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              {e.tx_hash.slice(0, 12)}
-                            </a>
-                          ) : (
-                            <span className="muted">sim-only</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          {tab === 'overview' && (
+            <>
+              <div className="kpi-grid">
+                <div className="card kpi-card">
+                  <div className="kpi-top">
+                    <span className="kpi-label">Portfolio Value</span>
+                    <button className="arrow-badge" onClick={() => setTab('portfolio')} aria-label="Open portfolio">
+                      <ArrowUpRight size={15} weight="bold" />
+                    </button>
+                  </div>
+                  <div className="kpi-value">
+                    {formatAmount(xlmBalance, isOnChain)} {isOnChain ? 'XLM' : ''}
+                  </div>
+                  <div className="kpi-delta">
+                    <TrendUp size={14} weight="bold" />
+                    {isOnChain ? 'Synced from Stellar Horizon' : `${data.balances.length} tracked assets`}
+                  </div>
+                </div>
 
-          <div className="card">
-            <h2>Recent Pipeline Evaluations</h2>
-            <table>
-              <thead>
-                <tr>
-                  <th>Ledger Seq</th>
-                  <th>Source</th>
-                  <th>Strategies</th>
-                  <th>Approved</th>
-                  <th>Rejected</th>
-                </tr>
-              </thead>
-              <tbody>
-                {[...data.recent_reports].reverse().slice(0, 12).map((r) => (
-                  <tr key={`${r.source_id}-${r.sequence}`}>
-                    <td>{r.sequence}</td>
-                    <td>{r.source_id}</td>
-                    <td>{r.strategies_evaluated.length}</td>
-                    <td>{r.approved.length}</td>
-                    <td>{r.rejected.length}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </>
-      )}
+                <div className="card kpi-card">
+                  <div className="kpi-top">
+                    <span className="kpi-label">Available to Trade</span>
+                    <button className="arrow-badge" onClick={() => setTab('portfolio')} aria-label="View available">
+                      <ArrowUpRight size={15} weight="bold" />
+                    </button>
+                  </div>
+                  <div className="kpi-value">
+                    {formatAmount(totalAvailable, isOnChain)} {isOnChain ? 'XLM' : ''}
+                  </div>
+                  <div className="kpi-delta">
+                    <TrendUp size={14} weight="bold" />
+                    Preference: {PRESETS[activePreset].label}
+                  </div>
+                </div>
 
-      {tab === 'strategies' && (
-        <div className="grid">
-          <div className="card">
-            <h2>Registered Strategies</h2>
-            <table>
-              <thead>
-                <tr>
-                  <th>ID</th>
-                  <th>Name</th>
-                  <th>Kind</th>
-                  <th>State</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.strategies.map((s) => (
-                  <tr key={s.id}>
-                    <td>{s.id}</td>
-                    <td>{s.name}</td>
-                    <td>{s.kind}</td>
-                    <td>
-                      <span className={`badge ${s.enabled ? 'badge-ok' : 'badge-muted'}`}>
-                        {s.enabled ? 'enabled' : 'disabled'}
-                      </span>
-                    </td>
-                    <td>
+                <div className="card kpi-card">
+                  <div className="kpi-top">
+                    <span className="kpi-label">Today&apos;s Realized PnL</span>
+                    <button className="arrow-badge" onClick={() => setTab('portfolio')} aria-label="View trade history">
+                      <ArrowUpRight size={15} weight="bold" />
+                    </button>
+                  </div>
+                  <div className="kpi-value">
+                    {formatAmount(data.portfolio_risk.realized_daily_pnl, isOnChain)}
+                  </div>
+                  <div className="kpi-delta">
+                    <TrendUp size={14} weight="bold" />
+                    {data.recent_executions.length} simulated/settled trades
+                  </div>
+                </div>
+
+                <div className="card kpi-card">
+                  <div className="kpi-top">
+                    <span className="kpi-label">Market Opportunities</span>
+                    <button className="arrow-badge" onClick={() => setTab('opportunities')} aria-label="View opportunities">
+                      <ArrowUpRight size={15} weight="bold" />
+                    </button>
+                  </div>
+                  <div className="kpi-value">{liveOpportunities.length}</div>
+                  <div className="kpi-delta">
+                    <TrendUp size={14} weight="bold" />
+                    {data.strategies.filter((s) => s.enabled).length} active monitors
+                  </div>
+                </div>
+              </div>
+
+              {/* Explainable Featured Opportunity + Flow Chart */}
+              <div className="charts-grid">
+                <div className="card">
+                  <div className="card-head">
+                    <h2 className="card-title">Market Scan &amp; Profit Flow</h2>
+                    <div className="chip-group">
                       <button
-                        className="btn btn-sm"
-                        onClick={() => handleToggleStrategy(s.id, s.enabled)}
+                        className={`chip ${chartMode === 'approved' ? 'active' : ''}`}
+                        onClick={() => setChartMode('approved')}
                       >
-                        {s.enabled ? 'Disable' : 'Enable'}
+                        Market Scans
                       </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                      <button
+                        className={`chip ${chartMode === 'pnl' ? 'active' : ''}`}
+                        onClick={() => setChartMode('pnl')}
+                      >
+                        Potential Profit
+                      </button>
+                    </div>
+                  </div>
+                  <div className="bar-chart">
+                    {barPoints.map((pt, i) => {
+                      const heightPct = Math.max(8, Math.round((pt.val / maxBar) * 100));
+                      return (
+                        <div key={`${pt.label}-${i}`} className="bar-col">
+                          <div
+                            className="bar-fill"
+                            style={{ height: `${heightPct}%` }}
+                            title={`Ledger ${pt.label}: ${pt.val}`}
+                          />
+                          <span className="bar-label">{pt.label}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
 
-          <div className="card">
-            <h2>Create Custom Strategy (Live)</h2>
-            <form onSubmit={handleCreateStrategy}>
-              <div className="form-grid">
-                <label>
-                  Strategy ID
-                  <input value={stratId} onChange={(e) => setStratId(e.target.value)} placeholder="my-xlm-arb" required />
-                </label>
-                <label>
-                  Display Name
-                  <input value={stratName} onChange={(e) => setStratName(e.target.value)} placeholder="My XLM Arb" required />
-                </label>
-                <label>
-                  Rule Type
-                  <select value={ruleType} onChange={(e) => setRuleType(e.target.value as typeof ruleType)}>
-                    <option value="spot_spread">Spot Spread</option>
-                    <option value="price_threshold">Price Threshold</option>
-                    <option value="pool_liquidity">Pool Liquidity</option>
-                  </select>
-                </label>
-                <label>
-                  Allowed Venues (comma-sep)
-                  <input value={venues} onChange={(e) => setVenues(e.target.value)} required />
-                </label>
-                <label>
-                  Base Asset
-                  <input value={baseAsset} onChange={(e) => setBaseAsset(e.target.value)} required />
-                </label>
-                <label>
-                  Quote Asset
-                  <input value={quoteAsset} onChange={(e) => setQuoteAsset(e.target.value)} required />
-                </label>
-                <label>
-                  Trade Amount / Notional
-                  <input type="number" value={tradeAmount} onChange={(e) => setTradeAmount(e.target.value)} required />
-                </label>
-
-                {ruleType === 'spot_spread' && (
-                  <label>
-                    Min Spread (bps)
-                    <input type="number" value={minSpreadBps} onChange={(e) => setMinSpreadBps(e.target.value)} required />
-                  </label>
-                )}
-
-                {ruleType === 'price_threshold' && (
-                  <>
-                    <label>
-                      Min Price (scaled 1e6)
-                      <input type="number" value={minPriceScaled} onChange={(e) => setMinPriceScaled(e.target.value)} />
-                    </label>
-                    <label>
-                      Max Price (scaled 1e6)
-                      <input type="number" value={maxPriceScaled} onChange={(e) => setMaxPriceScaled(e.target.value)} />
-                    </label>
-                    <label>
-                      Expected Edge (bps)
-                      <input type="number" value={edgeBps} onChange={(e) => setEdgeBps(e.target.value)} required />
-                    </label>
-                  </>
-                )}
-
-                {ruleType === 'pool_liquidity' && (
-                  <>
-                    <label>
-                      Min Reserve Base
-                      <input type="number" value={minReserveBase} onChange={(e) => setMinReserveBase(e.target.value)} required />
-                    </label>
-                    <label>
-                      Max Fee (bps)
-                      <input type="number" value={maxFeeBps} onChange={(e) => setMaxFeeBps(e.target.value)} required />
-                    </label>
-                    <label>
-                      Expected Edge (bps)
-                      <input type="number" value={edgeBps} onChange={(e) => setEdgeBps(e.target.value)} required />
-                    </label>
-                  </>
-                )}
-              </div>
-              <div style={{ marginTop: 14 }}>
-                <button className="btn btn-primary" type="submit">
-                  Register &amp; Activate Strategy
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {tab === 'portfolios' && (
-        <div className="grid">
-          <div className="card">
-            <h2>Portfolios</h2>
-            <table>
-              <thead>
-                <tr>
-                  <th>ID</th>
-                  <th>Label</th>
-                  <th>Stellar Account</th>
-                  <th>Reserved</th>
-                  <th>Daily PnL</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.portfolios.map((p) => (
-                  <tr key={p.id}>
-                    <td>{p.id}</td>
-                    <td>{p.label}</td>
-                    <td>{p.account_id ? `${p.account_id.slice(0, 8)}...` : 'local-sim'}</td>
-                    <td>{p.total_reserved}</td>
-                    <td>{p.realized_daily_pnl}</td>
-                    <td>
-                      {p.active ? (
-                        <span className="badge badge-ok">active</span>
-                      ) : (
-                        <button className="btn btn-sm" onClick={() => handleSelectPortfolio(p.id)}>
-                          Switch
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="card">
-            <h2>Add / Sync Stellar Testnet Portfolio</h2>
-            <form onSubmit={handleCreatePortfolio}>
-              <div className="form-grid">
-                <label>
-                  Portfolio ID
-                  <input value={portId} onChange={(e) => setPortId(e.target.value)} placeholder="testnet-desk" required />
-                </label>
-                <label>
-                  Label
-                  <input value={portLabel} onChange={(e) => setPortLabel(e.target.value)} placeholder="Testnet Desk" required />
-                </label>
-                <label>
-                  Stellar Public Key (optional, syncs Horizon)
-                  <input value={portAccount} onChange={(e) => setPortAccount(e.target.value)} placeholder="G..." />
-                </label>
-                <label>
-                  Initial XLM (if no G... key)
-                  <input type="number" value={initXlm} onChange={(e) => setInitXlm(e.target.value)} />
-                </label>
-                <label>
-                  Initial USDC (if no G... key)
-                  <input type="number" value={initUsdc} onChange={(e) => setInitUsdc(e.target.value)} />
-                </label>
-              </div>
-              <div style={{ marginTop: 14 }}>
-                <button className="btn btn-primary" type="submit">
-                  Create / Sync Portfolio
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {tab === 'advisory' && (
-        <div className="grid">
-          <div className="card">
-            <h2>Advisory AI Signals (Read-Only)</h2>
-            <table>
-              <thead>
-                <tr>
-                  <th>Candidate</th>
-                  <th>Score</th>
-                  <th>Anomaly</th>
-                  <th>Rationale</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.recent_advisory.length === 0 ? (
-                  <tr>
-                    <td colSpan={4} className="muted">
-                      No advisory signals yet
-                    </td>
-                  </tr>
-                ) : (
-                  [...data.recent_advisory].reverse().map((a, idx) => (
-                    <tr key={`${a.candidate_id}-${idx}`}>
-                      <td>{a.candidate_id}</td>
-                      <td>{a.advisory_score.toFixed(2)}</td>
-                      <td>
-                        <span className={`badge ${a.anomaly_detected ? 'badge-danger' : 'badge-ok'}`}>
-                          {a.anomaly_detected ? 'ANOMALY' : 'normal'}
+                <div className="card">
+                  <div className="card-head">
+                    <h2 className="card-title">Featured Market Opportunity</h2>
+                    <span className="badge badge-ok">
+                      {featuredOpportunity ? 'Live Scan' : 'Monitoring'}
+                    </span>
+                  </div>
+                  {featuredOpportunity ? (
+                    <div className="tx-list">
+                      <div className="tx-item">
+                        <span className="muted">Pair</span>
+                        <strong>
+                          {featuredOpportunity.candidate.input_asset} /{' '}
+                          {featuredOpportunity.candidate.output_asset}
+                        </strong>
+                      </div>
+                      <div className="tx-item">
+                        <span className="muted">Potential Net Profit</span>
+                        <strong style={{ color: 'var(--ok)' }}>
+                          +{featuredOpportunity.expected_net_profit}
+                        </strong>
+                      </div>
+                      <div className="tx-item">
+                        <span className="muted">Estimated Fees</span>
+                        <span>{featuredOpportunity.candidate.estimated_costs}</span>
+                      </div>
+                      <div className="tx-item">
+                        <span className="muted">AI Risk Check</span>
+                        <span>
+                          {featuredOpportunity.advisory?.anomaly_detected
+                            ? 'Flagged for review'
+                            : 'Normal · Passed risk checks'}
                         </span>
-                      </td>
-                      <td>{a.rationale}</td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+                      </div>
+                      <div style={{ marginTop: 8 }}>
+                        <button className="btn btn-lime" onClick={() => setTab('opportunities')}>
+                          Inspect &amp; Simulate
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="tx-list">
+                      <p className="muted" style={{ margin: 0 }}>
+                        Scanning Stellar Testnet pools. No profitable spread above your{' '}
+                        <strong>{PRESETS[activePreset].label}</strong> fee &amp; risk threshold on the latest ledger.
+                      </p>
+                      <div style={{ marginTop: 12 }}>
+                        <button className="btn" onClick={() => setTab('strategies')}>
+                          Adjust Trading Preference
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
 
-          <div className="card">
-            <h2>Shared Risk Policy Controls</h2>
-            <form onSubmit={handleUpdateRiskPolicy}>
-              <div className="form-grid">
-                <label>
-                  Max Trade Notional
-                  <input type="number" value={maxTrade} onChange={(e) => setMaxTrade(e.target.value)} required />
-                </label>
-                <label>
-                  Min Expected Net Profit
-                  <input type="number" value={minProfit} onChange={(e) => setMinProfit(e.target.value)} required />
-                </label>
-                <label>
-                  Max Data Age (secs)
-                  <input type="number" value={maxAge} onChange={(e) => setMaxAge(e.target.value)} required />
-                </label>
-                <label>
-                  Max Daily Loss
-                  <input type="number" value={maxDailyLoss} onChange={(e) => setMaxDailyLoss(e.target.value)} required />
-                </label>
+              {/* Bottom 3-Column Row */}
+              <div className="bottom-grid">
+                <div className="goal-stack">
+                  <div className="goal-card">
+                    <div className="goal-head">
+                      <div className="icon-pill">
+                        <ShieldCheck size={18} weight="bold" />
+                      </div>
+                      <div>
+                        <div style={{ fontWeight: 600, fontSize: 14 }}>Exposure Guardrail</div>
+                        <div className="tx-sub tabular">
+                          {data.portfolio_risk.total_reserved.toLocaleString()} /{' '}
+                          {data.portfolio_risk.max_total_exposure.toLocaleString()}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="progress-track">
+                      <div className="progress-fill" style={{ width: `${exposurePct}%` }} />
+                    </div>
+                    <div className="legend-row" style={{ fontSize: 12 }}>
+                      <span className="muted">Active trades: {data.portfolio_risk.active_reservations}</span>
+                      <span className="tabular" style={{ color: 'var(--ok)' }}>
+                        {exposurePct}% used
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="goal-card">
+                    <div className="goal-head">
+                      <div className="icon-pill">
+                        <ChartLineDown size={18} weight="bold" />
+                      </div>
+                      <div>
+                        <div style={{ fontWeight: 600, fontSize: 14 }}>Daily Loss Limit</div>
+                        <div className="tx-sub tabular">
+                          {drawdownUsed.toLocaleString()} /{' '}
+                          {data.portfolio_risk.max_daily_drawdown.toLocaleString()}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="progress-track">
+                      <div className="progress-fill" style={{ width: `${drawdownPct}%` }} />
+                    </div>
+                    <div className="legend-row" style={{ fontSize: 12 }}>
+                      <span className="muted">
+                        Emergency Stop: {data.kill_switch_active ? 'ARMED' : 'Ready'}
+                      </span>
+                      <span style={{ color: 'var(--ok)' }}>Protected</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="card">
+                  <div className="card-head">
+                    <h2 className="card-title">Recent Activity</h2>
+                    <button className="chip" onClick={() => setTab('portfolio')}>
+                      History
+                    </button>
+                  </div>
+                  <div className="tx-list">
+                    {data.recent_executions.length === 0 ? (
+                      data.recent_reports.slice(-4).reverse().map((r) => (
+                        <div key={`${r.source_id}-${r.sequence}`} className="tx-item">
+                          <div className="tx-left">
+                            <div className="icon-pill">
+                              <CheckCircle size={16} weight="bold" />
+                            </div>
+                            <div>
+                              <div className="tx-title tabular">Ledger {r.sequence}</div>
+                              <div className="tx-sub">
+                                Scanned {r.strategies_evaluated.length} strategies · {r.approved.length} found
+                              </div>
+                            </div>
+                          </div>
+                          <span className="badge badge-muted">{r.mode}</span>
+                        </div>
+                      ))
+                    ) : (
+                      data.recent_executions.slice(-5).reverse().map((e) => (
+                        <div key={e.idempotency_key} className="tx-item">
+                          <div className="tx-left">
+                            <div className="icon-pill">
+                              <ArrowsLeftRight size={16} weight="bold" />
+                            </div>
+                            <div>
+                              <div className="tx-title">{e.candidate_id}</div>
+                              <div className="tx-sub">
+                                {e.status} · {e.pnl_kind}
+                              </div>
+                            </div>
+                          </div>
+                          <div style={{ textAlign: 'right' }}>
+                            <div className="tabular" style={{ fontWeight: 600, color: 'var(--ok)', fontSize: 13 }}>
+                              +{e.net_profit}
+                            </div>
+                            {e.tx_hash && (
+                              <a
+                                style={{ fontSize: 11 }}
+                                href={`https://stellar.expert/explorer/testnet/tx/${e.tx_hash}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                Explorer
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                <div className="card">
+                  <div className="card-head">
+                    <h2 className="card-title">Active Strategy Mix</h2>
+                    <button className="chip" onClick={() => setTab('strategies')}>
+                      Manage
+                    </button>
+                  </div>
+                  <div className="donut-wrap">
+                    <div className="donut-svg-box">
+                      <svg viewBox="0 0 42 42" width="144" height="144">
+                        <circle cx="21" cy="21" r="15.915" fill="transparent" stroke="#242832" strokeWidth="5.2" />
+                        {donutSegments.map((seg) => (
+                          <circle
+                            key={seg.label}
+                            cx="21"
+                            cy="21"
+                            r="15.915"
+                            fill="transparent"
+                            stroke={seg.color}
+                            strokeWidth="5.2"
+                            strokeDasharray={seg.dashArray}
+                            strokeDashoffset={seg.dashOffset}
+                          />
+                        ))}
+                      </svg>
+                      <div className="donut-center">
+                        <span>Top</span>
+                        <strong>{donutSegments[0]?.label || 'None'}</strong>
+                      </div>
+                    </div>
+                    <div className="legend">
+                      {donutSegments.map((seg) => (
+                        <div key={seg.label} className="legend-row">
+                          <div className="legend-left">
+                            <span className="dot" style={{ background: seg.color }} />
+                            <span>{seg.label}</span>
+                          </div>
+                          <strong className="tabular">{seg.pct}%</strong>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div style={{ marginTop: 14 }}>
-                <button className="btn btn-primary" type="submit">
-                  Update Risk Policy
-                </button>
+            </>
+          )}
+
+          {tab === 'opportunities' && (
+            <div className="page-stack">
+              <div className="card">
+                <div className="card-head">
+                  <h2 className="card-title">Explainable Opportunities &amp; Inline AI Insights</h2>
+                  <span className="badge badge-ok">{liveOpportunities.length} Found</span>
+                </div>
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Pair</th>
+                        <th>Strategy</th>
+                        <th>Est. Net Profit</th>
+                        <th>Est. Fees</th>
+                        <th>AI Risk Insight</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {liveOpportunities.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="muted">
+                            No profitable opportunities above fees and risk thresholds on the latest ledger. Meridian is still monitoring.
+                          </td>
+                        </tr>
+                      ) : (
+                        liveOpportunities.map((opp, idx) => (
+                          <tr key={`${opp.candidate.id}-${idx}`}>
+                            <td>
+                              <strong>
+                                {opp.candidate.input_asset} / {opp.candidate.output_asset}
+                              </strong>
+                            </td>
+                            <td>{opp.candidate.strategy_id}</td>
+                            <td style={{ color: 'var(--ok)' }}>+{opp.expected_net_profit}</td>
+                            <td>{opp.candidate.estimated_costs}</td>
+                            <td>
+                              {opp.advisory ? (
+                                <span>
+                                  <span
+                                    className={`badge ${
+                                      opp.advisory.anomaly_detected ? 'badge-danger' : 'badge-ok'
+                                    }`}
+                                    style={{ marginRight: 8 }}
+                                  >
+                                    Score {opp.advisory.advisory_score.toFixed(2)}
+                                  </span>
+                                  {opp.advisory.rationale}
+                                </span>
+                              ) : (
+                                <span className="muted">Passed deterministic risk checks</span>
+                              )}
+                            </td>
+                            <td>
+                              <span className="badge badge-ok">Verified</span>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
-            </form>
-          </div>
-        </div>
-      )}
+
+              <div className="card">
+                <div className="card-head">
+                  <h2 className="card-title">Recent Market Scans</h2>
+                </div>
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Ledger</th>
+                        <th>Source</th>
+                        <th>Strategies Scanned</th>
+                        <th>Approved</th>
+                        <th>Filtered by Risk</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[...data.recent_reports].reverse().slice(0, 12).map((r) => (
+                        <tr key={`${r.source_id}-${r.sequence}`}>
+                          <td>{r.sequence}</td>
+                          <td>{r.source_id}</td>
+                          <td>{r.strategies_evaluated.length}</td>
+                          <td>{r.approved.length}</td>
+                          <td>{r.rejected.length}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === 'strategies' && (
+            <div className="page-stack">
+              {/* Simple Trading Preference Presets */}
+              <div className="card">
+                <div className="card-head">
+                  <h2 className="card-title">Choose How Meridian Works (Risk Preference)</h2>
+                </div>
+                <div className="page-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
+                  {(Object.keys(PRESETS) as Preset[]).map((key) => {
+                    const p = PRESETS[key];
+                    const selected = activePreset === key;
+                    return (
+                      <div
+                        key={key}
+                        className={`mini-card ${selected ? 'active-card' : ''}`}
+                        onClick={() => handleApplyPreset(key)}
+                      >
+                        <div className="kpi-top">
+                          <strong style={{ fontSize: 15 }}>{p.label}</strong>
+                          {selected && <span className="badge badge-ok">Active</span>}
+                        </div>
+                        <p className="muted" style={{ fontSize: 12, margin: '8px 0' }}>
+                          {p.subtitle}
+                        </p>
+                        <div className="tx-sub tabular">
+                          Max Trade: {p.max_trade_notional.toLocaleString()} · Daily Loss Cap:{' '}
+                          {p.max_daily_loss.toLocaleString()}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="page-grid">
+                <div className="card">
+                  <div className="card-head">
+                    <h2 className="card-title">Active Strategies</h2>
+                    <button
+                      className="chip"
+                      onClick={() => setShowAdvancedBuilder((v) => !v)}
+                    >
+                      {showAdvancedBuilder ? 'Hide Custom Builder' : '+ Advanced Custom Strategy'}
+                    </button>
+                  </div>
+                  <div className="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Name</th>
+                          <th>Type</th>
+                          <th>Status</th>
+                          <th>Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {data.strategies.map((s) => (
+                          <tr key={s.id}>
+                            <td>
+                              <strong>{s.name}</strong>
+                              <div className="tx-sub">{s.id}</div>
+                            </td>
+                            <td>{s.kind}</td>
+                            <td>
+                              <span className={`badge ${s.enabled ? 'badge-ok' : 'badge-muted'}`}>
+                                {s.enabled ? 'active' : 'paused'}
+                              </span>
+                            </td>
+                            <td>
+                              <button
+                                className="btn btn-sm"
+                                onClick={() => handleToggleStrategy(s.id, s.enabled)}
+                              >
+                                {s.enabled ? 'Pause' : 'Enable'}
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {showAdvancedBuilder && (
+                  <div className="card">
+                    <div className="card-head">
+                      <h2 className="card-title">Advanced: Create Custom Strategy</h2>
+                    </div>
+                    <form onSubmit={handleCreateStrategy}>
+                      <div className="form-grid">
+                        <label>
+                          Strategy ID
+                          <input value={stratId} onChange={(e) => setStratId(e.target.value)} placeholder="my-xlm-arb" required />
+                        </label>
+                        <label>
+                          Display Name
+                          <input value={stratName} onChange={(e) => setStratName(e.target.value)} placeholder="My XLM Arb" required />
+                        </label>
+                        <label>
+                          Rule Type
+                          <select value={ruleType} onChange={(e) => setRuleType(e.target.value as typeof ruleType)}>
+                            <option value="spot_spread">Spot Spread</option>
+                            <option value="price_threshold">Price Threshold</option>
+                            <option value="pool_liquidity">Pool Liquidity</option>
+                          </select>
+                        </label>
+                        <label>
+                          Allowed Venues
+                          <input value={venues} onChange={(e) => setVenues(e.target.value)} required />
+                        </label>
+                        <label>
+                          Base Asset
+                          <input value={baseAsset} onChange={(e) => setBaseAsset(e.target.value)} required />
+                        </label>
+                        <label>
+                          Quote Asset
+                          <input value={quoteAsset} onChange={(e) => setQuoteAsset(e.target.value)} required />
+                        </label>
+                        <label>
+                          Trade Amount
+                          <input type="number" value={tradeAmount} onChange={(e) => setTradeAmount(e.target.value)} required />
+                        </label>
+
+                        {ruleType === 'spot_spread' && (
+                          <label>
+                            Min Spread (bps)
+                            <input type="number" value={minSpreadBps} onChange={(e) => setMinSpreadBps(e.target.value)} required />
+                          </label>
+                        )}
+
+                        {ruleType === 'price_threshold' && (
+                          <>
+                            <label>
+                              Min Price (scaled 1e6)
+                              <input type="number" value={minPriceScaled} onChange={(e) => setMinPriceScaled(e.target.value)} />
+                            </label>
+                            <label>
+                              Max Price (scaled 1e6)
+                              <input type="number" value={maxPriceScaled} onChange={(e) => setMaxPriceScaled(e.target.value)} />
+                            </label>
+                            <label>
+                              Expected Edge (bps)
+                              <input type="number" value={edgeBps} onChange={(e) => setEdgeBps(e.target.value)} required />
+                            </label>
+                          </>
+                        )}
+
+                        {ruleType === 'pool_liquidity' && (
+                          <>
+                            <label>
+                              Min Reserve Base
+                              <input type="number" value={minReserveBase} onChange={(e) => setMinReserveBase(e.target.value)} required />
+                            </label>
+                            <label>
+                              Max Fee (bps)
+                              <input type="number" value={maxFeeBps} onChange={(e) => setMaxFeeBps(e.target.value)} required />
+                            </label>
+                            <label>
+                              Expected Edge (bps)
+                              <input type="number" value={edgeBps} onChange={(e) => setEdgeBps(e.target.value)} required />
+                            </label>
+                          </>
+                        )}
+                      </div>
+                      <div className="form-actions">
+                        <button className="btn btn-lime" type="submit">
+                          <Plus size={15} weight="bold" />
+                          Add Strategy
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {tab === 'portfolio' && (
+            <div className="page-stack">
+              <div className="page-grid">
+                <div className="card">
+                  <div className="card-head">
+                    <h2 className="card-title">Connected Stellar Wallets</h2>
+                  </div>
+                  <div className="mini-accounts">
+                    {data.portfolios.map((p) => {
+                      const onChain = Boolean(p.account_id);
+                      const xlm = p.balances.find((b) => b.asset === 'XLM')?.available ?? 0;
+                      return (
+                        <div
+                          key={p.id}
+                          className={`mini-card ${p.active ? 'active-card' : ''}`}
+                          onClick={() => handleSelectPortfolio(p.id)}
+                        >
+                          <div className="kpi-top">
+                            <span style={{ fontWeight: 600, fontSize: 13 }}>{p.label}</span>
+                            <div className="icon-pill" style={{ width: 32, height: 32 }}>
+                              <CurrencyCircleDollar size={16} weight="bold" />
+                            </div>
+                          </div>
+                          <div className="mini-foot">
+                            <strong className="tabular" style={{ fontSize: 16 }}>
+                              {formatAmount(xlm, onChain)} {onChain ? 'XLM' : ''}
+                            </strong>
+                            <span className="acct-tag">
+                              {p.account_id ? `··· ${p.account_id.slice(-4)}` : p.id}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="card">
+                  <div className="card-head">
+                    <h2 className="card-title">Connect Stellar Testnet Wallet</h2>
+                  </div>
+                  <form onSubmit={handleCreatePortfolio}>
+                    <div className="form-grid">
+                      <label>
+                        Wallet ID
+                        <input value={portId} onChange={(e) => setPortId(e.target.value)} placeholder="my-testnet-wallet" required />
+                      </label>
+                      <label>
+                        Wallet Label
+                        <input value={portLabel} onChange={(e) => setPortLabel(e.target.value)} placeholder="My Testnet Wallet" required />
+                      </label>
+                      <label style={{ gridColumn: '1 / -1' }}>
+                        Stellar Public Key (G... syncs live Horizon balances)
+                        <input value={portAccount} onChange={(e) => setPortAccount(e.target.value)} placeholder="G..." />
+                      </label>
+                      <label>
+                        Simulated XLM (if no G... key)
+                        <input type="number" value={initXlm} onChange={(e) => setInitXlm(e.target.value)} />
+                      </label>
+                      <label>
+                        Simulated USDC (if no G... key)
+                        <input type="number" value={initUsdc} onChange={(e) => setInitUsdc(e.target.value)} />
+                      </label>
+                    </div>
+                    <div className="form-actions">
+                      <button className="btn btn-lime" type="submit">
+                        <Plus size={15} weight="bold" />
+                        Connect &amp; Sync Wallet
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+
+              <div className="card">
+                <div className="card-head">
+                  <h2 className="card-title">Completed &amp; Simulated Trades</h2>
+                </div>
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Opportunity</th>
+                        <th>Status</th>
+                        <th>Result Type</th>
+                        <th>Net Profit</th>
+                        <th>Stellar Explorer</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.recent_executions.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="muted">
+                            No simulated or live trades executed yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        [...data.recent_executions].reverse().map((e) => (
+                          <tr key={e.idempotency_key}>
+                            <td>{e.candidate_id}</td>
+                            <td>{e.status}</td>
+                            <td>{e.pnl_kind}</td>
+                            <td style={{ color: 'var(--ok)' }}>+{e.net_profit}</td>
+                            <td>
+                              {e.tx_hash ? (
+                                <a
+                                  href={`https://stellar.expert/explorer/testnet/tx/${e.tx_hash}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                >
+                                  {e.tx_hash.slice(0, 14)}
+                                </a>
+                              ) : (
+                                <span className="muted">Simulated only</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === 'safety' && (
+            <div className="page-grid">
+              <div className="card">
+                <div className="card-head">
+                  <h2 className="card-title">Safety Limits &amp; Loss Protection</h2>
+                </div>
+                <form onSubmit={handleUpdateRiskPolicy}>
+                  <div className="form-grid">
+                    <label>
+                      Max Trade Size
+                      <input type="number" value={maxTrade} onChange={(e) => setMaxTrade(e.target.value)} required />
+                    </label>
+                    <label>
+                      Minimum Net Profit
+                      <input type="number" value={minProfit} onChange={(e) => setMinProfit(e.target.value)} required />
+                    </label>
+                    <label>
+                      Max Market Data Age (secs)
+                      <input type="number" value={maxAge} onChange={(e) => setMaxAge(e.target.value)} required />
+                    </label>
+                    <label>
+                      Daily Loss Limit
+                      <input type="number" value={maxDailyLoss} onChange={(e) => setMaxDailyLoss(e.target.value)} required />
+                    </label>
+                  </div>
+                  <div className="form-actions">
+                    <button className="btn btn-lime" type="submit">
+                      <ShieldCheck size={15} weight="bold" />
+                      Save Safety Limits
+                    </button>
+                  </div>
+                </form>
+              </div>
+
+              <div className="card">
+                <div className="card-head">
+                  <h2 className="card-title">Emergency Stop &amp; Honest Risk Disclosure</h2>
+                </div>
+                <p className="muted" style={{ marginTop: 0 }}>
+                  Returns are uncertain and never guaranteed. Meridian validates market freshness,
+                  simulates transactions before signing, and enforces your daily loss limit. You can
+                  halt all trading immediately below.
+                </p>
+                <div className="form-actions">
+                  <button
+                    className={`btn ${data.kill_switch_active ? 'btn-safe' : 'btn-danger'}`}
+                    onClick={handleKillSwitch}
+                  >
+                    <Power size={15} weight="bold" />
+                    {data.kill_switch_active ? 'Disarm Emergency Stop' : 'Activate Emergency Stop'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
     </div>
   );
 }
