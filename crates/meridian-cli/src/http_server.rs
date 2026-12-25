@@ -38,6 +38,23 @@ struct SimulateOpportunityRequest {
 }
 
 #[derive(Debug, Deserialize)]
+struct DepositRequest {
+    asset: String,
+    amount: u128,
+}
+
+#[derive(Debug, Deserialize)]
+struct InitiateTradeRequest {
+    funding_source: String,
+    asset: String,
+    output_asset: String,
+    amount: u128,
+    strategy_id: String,
+    max_slippage_bps: Option<u32>,
+    min_profit: Option<i128>,
+}
+
+#[derive(Debug, Deserialize)]
 struct CreatePortfolioRequest {
     id: String,
     label: String,
@@ -274,6 +291,117 @@ pub fn route_request(
             let snap = guard.dashboard_snapshot(current_unix_secs(), tracked_assets);
             let json = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into());
             http_response(200, "OK", "application/json", &json)
+        }
+        ("POST", "/api/portfolios/deposit") => {
+            let req: DepositRequest = match serde_json::from_str(body) {
+                Ok(r) => r,
+                Err(err) => return json_error(400, "Bad Request", &err.to_string()),
+            };
+            let mut guard = state.lock().expect("control plane lock poisoned");
+            if let Err(err) =
+                guard.deposit_to_active_portfolio(AssetId::new(req.asset.trim()), req.amount)
+            {
+                return json_error(400, "Bad Request", &err.to_string());
+            }
+            let snap = guard.dashboard_snapshot(current_unix_secs(), tracked_assets);
+            let json = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into());
+            http_response(200, "OK", "application/json", &json)
+        }
+        ("POST", "/api/trades/initiate") => {
+            let req: InitiateTradeRequest = match serde_json::from_str(body) {
+                Ok(r) => r,
+                Err(err) => return json_error(400, "Bad Request", &err.to_string()),
+            };
+            if req.amount == 0 {
+                return json_error(400, "Bad Request", "commit amount must be positive");
+            }
+            let mut guard = state.lock().expect("control plane lock poisoned");
+            let now = current_unix_secs();
+            let snap = guard.dashboard_snapshot(now, tracked_assets);
+            let asset = AssetId::new(req.asset.trim());
+
+            if req.funding_source == "deposit" {
+                if let Err(err) = guard.deduct_vault_deposit(&asset, req.amount) {
+                    return json_error(400, "Bad Request", &err.to_string());
+                }
+            }
+
+            let res = match guard.capital_manager_mut().reserve(
+                &format!("trade-{now}-{}", req.strategy_id),
+                &req.strategy_id,
+                &asset,
+                req.amount,
+                now,
+            ) {
+                Ok(r) => r,
+                Err(err) => return json_error(400, "Bad Request", &err.to_string()),
+            };
+
+            let min_profit = req.min_profit.unwrap_or(10).max(1);
+            let slippage_note = req.max_slippage_bps.unwrap_or(50);
+            let candidate = meridian_core::OpportunityCandidate {
+                id: format!("trade-{now}-{}-{}", req.strategy_id, slippage_note),
+                strategy_id: req.strategy_id,
+                domain: meridian_core::ExecutionDomain::new("stellar-testnet"),
+                input_asset: asset,
+                output_asset: AssetId::new(req.output_asset.trim()),
+                expected_gross_profit: min_profit + 10,
+                estimated_costs: 10,
+                observed_at_unix: now,
+                confidence: Some(0.95),
+            };
+
+            let exec_policy = ExecutionPolicy {
+                signing: SigningPolicy {
+                    live_signing_enabled: false,
+                    allowed_networks: ["stellar-testnet".into()].into_iter().collect(),
+                    allowed_contracts: ["SDEX_PATH_PAYMENT".into(), "C_SOROSWAP_ROUTER".into()]
+                        .into_iter()
+                        .collect(),
+                    max_fee_stroops: 50_000,
+                    max_retries: 1,
+                    require_simulation: true,
+                },
+                min_simulated_net_profit: 1,
+            };
+            let mut coordinator = match ExecutionCoordinator::new(exec_policy) {
+                Ok(c) => c,
+                Err(err) => return json_error(500, "Internal Server Error", &err.to_string()),
+            };
+            let mut adapter = SorobanExecutionAdapter::new(StellarTestnetConfig::default());
+            if let Some(acct) = snap
+                .portfolios
+                .iter()
+                .find(|p| p.active)
+                .and_then(|p| p.account_id.clone())
+            {
+                adapter = adapter.with_source_account(acct);
+            }
+
+            let exec_req = ExecutionRequest {
+                idempotency_key: format!("ui-trade-{now}"),
+                reservation_id: res.reservation_id,
+                candidate,
+                network: "stellar-testnet".into(),
+                target_contract: "SDEX_PATH_PAYMENT".into(),
+                max_fee_stroops: 50_000,
+                mode: ExecutionMode::Simulation,
+                kill_switch_active: snap.kill_switch_active,
+            };
+
+            match coordinator.execute(
+                exec_req,
+                &adapter,
+                &UiReadOnlySigner,
+                guard.capital_manager_mut(),
+            ) {
+                Ok(rec) => {
+                    guard.record_execution(rec.clone());
+                    let json = serde_json::to_string_pretty(&rec).unwrap_or_else(|_| "{}".into());
+                    http_response(201, "Created", "application/json", &json)
+                }
+                Err(err) => json_error(400, "Bad Request", &err.to_string()),
+            }
         }
         ("POST", "/api/risk-policy") => {
             let policy: RiskPolicy = match serde_json::from_str(body) {

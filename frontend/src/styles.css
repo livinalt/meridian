@@ -190,8 +190,8 @@ body {
 .kpi-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
-  margin-bottom: 16px;
+  gap: 24px;
+  margin-bottom: 24px;
 }
 
 .kpi-card {
@@ -260,8 +260,8 @@ body {
 .charts-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-  gap: 16px;
-  margin-bottom: 16px;
+  gap: 24px;
+  margin-bottom: 24px;
 }
 
 .card-head {
@@ -310,8 +310,8 @@ body {
   display: grid;
   grid-template-columns: repeat(10, minmax(0, 1fr));
   align-items: end;
-  gap: 8px;
-  height: 184px;
+  gap: 12px;
+  height: 232px;
   padding-top: 16px;
 }
 
@@ -423,13 +423,13 @@ body {
 .bottom-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 1.15fr);
-  gap: 16px;
+  gap: 24px;
 }
 
 .goal-stack {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 24px;
 }
 
 .goal-card {
@@ -562,13 +562,13 @@ body {
 .page-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
+  gap: 24px;
 }
 
 .page-stack {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 24px;
 }
 
 .table-scroll {
@@ -586,9 +586,15 @@ table {
 th,
 td {
   text-align: left;
-  padding: 12px 8px;
+  padding: 16px 12px;
   border-bottom: 1px solid var(--divider);
-  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.wrap-cell {
+  white-space: normal;
+  word-break: break-word;
+  min-width: 220px;
 }
 
 th {
@@ -597,10 +603,51 @@ th {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
+  white-space: nowrap;
 }
 
 tbody tr:last-child td {
   border-bottom: none;
+}
+
+/* Modal */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(7, 10, 15, 0.78);
+  backdrop-filter: blur(6px);
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  z-index: 100;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 680px;
+  max-height: 90vh;
+  overflow-y: auto;
+  background: var(--card);
+  border-radius: 20px;
+  padding: 28px;
+}
+
+textarea {
+  width: 100%;
+  background: var(--surface);
+  color: var(--text);
+  border: none;
+  border-radius: 10px;
+  padding: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  outline: none;
+  resize: vertical;
+}
+
+textarea:focus {
+  box-shadow: 0 0 0 1.5px var(--lime);
 }
 
 /* Forms */

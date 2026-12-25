@@ -111,6 +111,26 @@ export interface StrategyPnlView {
   executions_count: number;
 }
 
+export interface MarketPoolView {
+  pool_id: string;
+  venue: string;
+  pair: string;
+  asset_a: string;
+  asset_b: string;
+  reserve_a: number;
+  reserve_b: number;
+  implied_price: number;
+  fee_bps: number;
+}
+
+export interface PricePoint {
+  sequence: number;
+  observed_at_unix: number;
+  pair: string;
+  venue: string;
+  price: number;
+}
+
 export interface DashboardSnapshot {
   generated_at_unix: number;
   kill_switch_active: boolean;
@@ -119,6 +139,7 @@ export interface DashboardSnapshot {
   portfolios: PortfolioView[];
   strategies: StrategyDescriptor[];
   balances: AssetBalance[];
+  meridian_deposits: AssetBalance[];
   portfolio_risk: PortfolioRiskView;
   trade_risk_policy: RiskPolicy;
   sources: SourceHealth[];
@@ -127,5 +148,7 @@ export interface DashboardSnapshot {
   recent_executions: ExecutionRecord[];
   recent_advisory: AdvisorySignal[];
   strategy_pnl: StrategyPnlView[];
+  market_pools: MarketPoolView[];
+  price_history: PricePoint[];
   paper_pnl_total: number;
 }

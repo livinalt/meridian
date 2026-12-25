@@ -6,7 +6,7 @@ use thiserror::Error;
 use crate::advisory::AdvisorySignal;
 use crate::capital::{CapitalError, CapitalManager, CapitalReservation};
 use crate::execution::{ExecutionRecord, ExecutionStatus};
-use crate::market_data::{SourceHealth, SourceId};
+use crate::market_data::{MarketDataSnapshot, SourceHealth, SourceId};
 use crate::model::AssetId;
 use crate::paper_trading::PaperLedger;
 use crate::pipeline::PipelineReport;
@@ -54,6 +54,28 @@ pub struct PortfolioView {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MarketPoolView {
+    pub pool_id: String,
+    pub venue: String,
+    pub pair: String,
+    pub asset_a: String,
+    pub asset_b: String,
+    pub reserve_a: u128,
+    pub reserve_b: u128,
+    pub implied_price: f64,
+    pub fee_bps: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PricePoint {
+    pub sequence: u64,
+    pub observed_at_unix: u64,
+    pub pair: String,
+    pub venue: String,
+    pub price: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DashboardSnapshot {
     pub generated_at_unix: u64,
     pub kill_switch_active: bool,
@@ -62,6 +84,7 @@ pub struct DashboardSnapshot {
     pub portfolios: Vec<PortfolioView>,
     pub strategies: Vec<StrategyDescriptor>,
     pub balances: Vec<AssetBalanceView>,
+    pub meridian_deposits: Vec<AssetBalanceView>,
     pub portfolio_risk: PortfolioRiskView,
     pub trade_risk_policy: RiskPolicy,
     pub sources: Vec<SourceHealth>,
@@ -70,6 +93,8 @@ pub struct DashboardSnapshot {
     pub recent_executions: Vec<ExecutionRecord>,
     pub recent_advisory: Vec<AdvisorySignal>,
     pub strategy_pnl: Vec<StrategyPnlView>,
+    pub market_pools: Vec<MarketPoolView>,
+    pub price_history: Vec<PricePoint>,
     pub paper_pnl_total: i128,
 }
 
@@ -87,6 +112,7 @@ struct PortfolioSlot {
     label: String,
     account_id: Option<String>,
     capital_manager: CapitalManager,
+    vault_deposits: BTreeMap<AssetId, u128>,
 }
 
 /// Control-plane state backing the API and monitoring dashboard for strategy
@@ -102,6 +128,8 @@ pub struct ControlPlaneState {
     recent_reports: VecDeque<PipelineReport>,
     recent_executions: VecDeque<ExecutionRecord>,
     recent_advisory: VecDeque<AdvisorySignal>,
+    market_pools: Vec<MarketPoolView>,
+    price_history: VecDeque<PricePoint>,
     paper_ledger: PaperLedger,
 }
 
@@ -118,6 +146,7 @@ impl ControlPlaneState {
                 label: "Primary Portfolio".into(),
                 account_id: None,
                 capital_manager,
+                vault_deposits: BTreeMap::new(),
             },
         );
         Self {
@@ -131,6 +160,8 @@ impl ControlPlaneState {
             recent_reports: VecDeque::with_capacity(MAX_AUDIT_HISTORY),
             recent_executions: VecDeque::with_capacity(MAX_AUDIT_HISTORY),
             recent_advisory: VecDeque::with_capacity(MAX_AUDIT_HISTORY),
+            market_pools: Vec::new(),
+            price_history: VecDeque::with_capacity(MAX_AUDIT_HISTORY),
             paper_ledger: PaperLedger::new(),
         }
     }
@@ -173,11 +204,54 @@ impl ControlPlaneState {
                 label,
                 account_id,
                 capital_manager,
+                vault_deposits: BTreeMap::new(),
             },
         );
         if make_active {
             self.active_portfolio_id = id;
         }
+        Ok(())
+    }
+
+    pub fn deposit_to_active_portfolio(
+        &mut self,
+        asset: AssetId,
+        amount: u128,
+    ) -> Result<u128, ControlPlaneError> {
+        if amount == 0 {
+            return Err(ControlPlaneError::InvalidRequest(
+                "deposit amount must be positive".into(),
+            ));
+        }
+        let id = self.active_portfolio_id.clone();
+        let slot = self
+            .portfolios
+            .get_mut(&id)
+            .expect("active portfolio must exist");
+        let entry = slot.vault_deposits.entry(asset).or_insert(0);
+        *entry = entry.saturating_add(amount);
+        Ok(*entry)
+    }
+
+    pub fn deduct_vault_deposit(
+        &mut self,
+        asset: &AssetId,
+        amount: u128,
+    ) -> Result<(), ControlPlaneError> {
+        let id = self.active_portfolio_id.clone();
+        let slot = self
+            .portfolios
+            .get_mut(&id)
+            .expect("active portfolio must exist");
+        let available = slot.vault_deposits.get(asset).copied().unwrap_or(0);
+        if available < amount {
+            return Err(ControlPlaneError::InvalidRequest(format!(
+                "insufficient Meridian deposit for {}: requested {}, available {}",
+                asset.0, amount, available
+            )));
+        }
+        slot.vault_deposits
+            .insert(asset.clone(), available - amount);
         Ok(())
     }
 
@@ -321,6 +395,44 @@ impl ControlPlaneState {
         }
     }
 
+    pub fn record_market_snapshot(&mut self, snapshot: &MarketDataSnapshot) {
+        self.market_pools = snapshot
+            .pools
+            .iter()
+            .map(|p| {
+                let implied_price = if p.reserve_a > 0 {
+                    (p.reserve_b as f64) / (p.reserve_a as f64)
+                } else {
+                    0.0
+                };
+                MarketPoolView {
+                    pool_id: p.pool_id.clone(),
+                    venue: p.venue.clone(),
+                    pair: format!("{}/{}", p.asset_a, p.asset_b),
+                    asset_a: p.asset_a.clone(),
+                    asset_b: p.asset_b.clone(),
+                    reserve_a: p.reserve_a,
+                    reserve_b: p.reserve_b,
+                    implied_price,
+                    fee_bps: p.fee_bps,
+                }
+            })
+            .collect();
+
+        if let Some(first) = self.market_pools.first() {
+            if self.price_history.len() == MAX_AUDIT_HISTORY {
+                self.price_history.pop_front();
+            }
+            self.price_history.push_back(PricePoint {
+                sequence: snapshot.sequence,
+                observed_at_unix: snapshot.observed_at_unix,
+                pair: first.pair.clone(),
+                venue: first.venue.clone(),
+                price: first.implied_price,
+            });
+        }
+    }
+
     fn compute_strategy_pnl(&self) -> Vec<StrategyPnlView> {
         let mut by_strategy: BTreeMap<StrategyId, StrategyPnlView> = self
             .registry
@@ -403,6 +515,23 @@ impl ControlPlaneState {
             })
             .collect();
 
+        let active_slot = self
+            .portfolios
+            .get(&self.active_portfolio_id)
+            .expect("active portfolio must exist");
+        let meridian_deposits = tracked_assets
+            .iter()
+            .map(|asset| {
+                let amt = active_slot.vault_deposits.get(asset).copied().unwrap_or(0);
+                AssetBalanceView {
+                    asset: asset.clone(),
+                    available: amt,
+                    reserved: 0,
+                    total: amt,
+                }
+            })
+            .collect();
+
         DashboardSnapshot {
             generated_at_unix,
             kill_switch_active: self.kill_switch_active,
@@ -411,6 +540,7 @@ impl ControlPlaneState {
             portfolios,
             strategies: self.list_strategies(),
             balances: self.list_balances(tracked_assets),
+            meridian_deposits,
             portfolio_risk: self.portfolio_risk_summary(),
             trade_risk_policy: self.risk_policy.clone(),
             sources: self.sources.values().cloned().collect(),
@@ -419,6 +549,8 @@ impl ControlPlaneState {
             recent_executions: self.recent_executions.iter().cloned().collect(),
             recent_advisory: self.recent_advisory.iter().cloned().collect(),
             strategy_pnl: self.compute_strategy_pnl(),
+            market_pools: self.market_pools.clone(),
+            price_history: self.price_history.iter().cloned().collect(),
             paper_pnl_total: self.paper_ledger.total_paper_pnl(),
         }
     }

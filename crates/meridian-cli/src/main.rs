@@ -479,6 +479,7 @@ fn run_loop(mode: ExecutionMode, args: &CliArgs) {
         {
             let mut guard = control.lock().expect("lock control plane");
             guard.upsert_source_health(health.clone());
+            guard.record_market_snapshot(&snap);
         }
 
         if tracker.last_sequence(&snap.source_id) == Some(snap.sequence) {
