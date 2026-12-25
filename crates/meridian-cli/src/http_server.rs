@@ -5,11 +5,37 @@ use std::sync::{Arc, Mutex};
 
 use meridian_core::{
     render_dashboard_html, AssetId, CapitalManager, ControlPlaneState, CustomStrategy,
-    CustomStrategySpec, PortfolioRiskPolicy, RiskPolicy,
+    CustomStrategySpec, ExecutionCoordinator, ExecutionError, ExecutionMode, ExecutionPolicy,
+    ExecutionRequest, PortfolioRiskPolicy, RiskPolicy, SignedTransaction, SigningPolicy,
+    TransactionSigner,
 };
 use serde::Deserialize;
 
-use crate::stellar_rpc::{current_unix_secs, HorizonMarketDataClient, StellarTestnetConfig};
+use crate::stellar_rpc::{
+    current_unix_secs, HorizonMarketDataClient, SorobanExecutionAdapter, StellarTestnetConfig,
+};
+
+struct UiReadOnlySigner;
+
+impl TransactionSigner for UiReadOnlySigner {
+    fn signer_id(&self) -> &str {
+        "ui-simulation-readonly"
+    }
+
+    fn sign(
+        &self,
+        _network: &str,
+        _unsigned_xdr: &[u8],
+    ) -> Result<SignedTransaction, ExecutionError> {
+        Err(ExecutionError::LiveSigningDisabled)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct SimulateOpportunityRequest {
+    candidate_id: String,
+    amount: Option<u128>,
+}
 
 #[derive(Debug, Deserialize)]
 struct CreatePortfolioRequest {
@@ -261,6 +287,94 @@ pub fn route_request(
             let snap = guard.dashboard_snapshot(current_unix_secs(), tracked_assets);
             let json = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into());
             http_response(200, "OK", "application/json", &json)
+        }
+        ("POST", "/api/opportunities/simulate") => {
+            let req: SimulateOpportunityRequest = match serde_json::from_str(body) {
+                Ok(r) => r,
+                Err(err) => return json_error(400, "Bad Request", &err.to_string()),
+            };
+            let mut guard = state.lock().expect("control plane lock poisoned");
+            let now = current_unix_secs();
+            let snap = guard.dashboard_snapshot(now, tracked_assets);
+            let Some(candidate) = snap
+                .recent_reports
+                .iter()
+                .rev()
+                .flat_map(|r| r.approved.iter())
+                .map(|a| &a.candidate)
+                .find(|c| c.id == req.candidate_id)
+                .cloned()
+            else {
+                return json_error(
+                    404,
+                    "Not Found",
+                    &format!("opportunity not found: {}", req.candidate_id),
+                );
+            };
+
+            let reserve_amount = req.amount.unwrap_or(5_000);
+            let res = match guard.capital_manager_mut().reserve(
+                &format!("ui-sim-{now}-{}", candidate.id),
+                &candidate.strategy_id,
+                &candidate.input_asset,
+                reserve_amount,
+                now,
+            ) {
+                Ok(r) => r,
+                Err(err) => return json_error(400, "Bad Request", &err.to_string()),
+            };
+
+            let exec_policy = ExecutionPolicy {
+                signing: SigningPolicy {
+                    live_signing_enabled: false,
+                    allowed_networks: ["stellar-testnet".into()].into_iter().collect(),
+                    allowed_contracts: ["SDEX_PATH_PAYMENT".into(), "C_SOROSWAP_ROUTER".into()]
+                        .into_iter()
+                        .collect(),
+                    max_fee_stroops: 50_000,
+                    max_retries: 1,
+                    require_simulation: true,
+                },
+                min_simulated_net_profit: 1,
+            };
+            let mut coordinator = match ExecutionCoordinator::new(exec_policy) {
+                Ok(c) => c,
+                Err(err) => return json_error(500, "Internal Server Error", &err.to_string()),
+            };
+            let mut adapter = SorobanExecutionAdapter::new(StellarTestnetConfig::default());
+            if let Some(acct) = snap
+                .portfolios
+                .iter()
+                .find(|p| p.active)
+                .and_then(|p| p.account_id.clone())
+            {
+                adapter = adapter.with_source_account(acct);
+            }
+
+            let exec_req = ExecutionRequest {
+                idempotency_key: format!("ui-sim-{now}-{}", candidate.id),
+                reservation_id: res.reservation_id,
+                candidate,
+                network: "stellar-testnet".into(),
+                target_contract: "SDEX_PATH_PAYMENT".into(),
+                max_fee_stroops: 50_000,
+                mode: ExecutionMode::Simulation,
+                kill_switch_active: snap.kill_switch_active,
+            };
+
+            match coordinator.execute(
+                exec_req,
+                &adapter,
+                &UiReadOnlySigner,
+                guard.capital_manager_mut(),
+            ) {
+                Ok(rec) => {
+                    guard.record_execution(rec.clone());
+                    let json = serde_json::to_string_pretty(&rec).unwrap_or_else(|_| "{}".into());
+                    http_response(200, "OK", "application/json", &json)
+                }
+                Err(err) => json_error(400, "Bad Request", &err.to_string()),
+            }
         }
         ("POST", p) if p.starts_with("/api/strategies/") => {
             let rest = p.trim_start_matches("/api/strategies/");

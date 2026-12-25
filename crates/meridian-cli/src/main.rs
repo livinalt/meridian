@@ -159,6 +159,7 @@ fn default_registry() -> StrategyRegistry {
             "soroswap".into(),
             "aquarius".into(),
             "stellar-sdex-amm".into(),
+            "stellar-sdex-orderbook".into(),
         ],
         ["XLM".into(), "USDC".into()],
         100,

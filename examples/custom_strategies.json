@@ -5,7 +5,7 @@
     "version": "0.1.0",
     "enabled": true,
     "allowed_network": "stellar-testnet",
-    "allowed_venues": ["soroswap", "aquarius", "stellar-sdex-amm"],
+    "allowed_venues": ["soroswap", "aquarius", "stellar-sdex-amm", "stellar-sdex-orderbook"],
     "base_asset": "XLM",
     "quote_asset": "USDC",
     "estimated_gas_cost": 10,

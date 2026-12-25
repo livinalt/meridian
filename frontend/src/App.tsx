@@ -248,6 +248,22 @@ export default function App() {
     }
   }
 
+  async function handleSimulateOpportunity(candidateId: string) {
+    try {
+      const rec = await postJson('/api/opportunities/simulate', {
+        candidate_id: candidateId,
+        amount: 5000,
+      });
+      setNotice({
+        kind: 'ok',
+        text: `Simulated "${candidateId}" via Soroban RPC (estimated net profit: +${rec.net_profit}).`,
+      });
+      await fetchStatus();
+    } catch (err) {
+      setNotice({ kind: 'error', text: (err as Error).message });
+    }
+  }
+
   async function handleCreatePortfolio(e: FormEvent) {
     e.preventDefault();
     try {
@@ -617,9 +633,15 @@ export default function App() {
                             : 'Normal · Passed risk checks'}
                         </span>
                       </div>
-                      <div style={{ marginTop: 8 }}>
-                        <button className="btn btn-lime" onClick={() => setTab('opportunities')}>
-                          Inspect &amp; Simulate
+                      <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        <button
+                          className="btn btn-lime"
+                          onClick={() => handleSimulateOpportunity(featuredOpportunity.candidate.id)}
+                        >
+                          Simulate Trade
+                        </button>
+                        <button className="btn" onClick={() => setTab('opportunities')}>
+                          Inspect All
                         </button>
                       </div>
                     </div>
@@ -814,7 +836,7 @@ export default function App() {
                         <th>Est. Net Profit</th>
                         <th>Est. Fees</th>
                         <th>AI Risk Insight</th>
-                        <th>Status</th>
+                        <th>Action</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -853,7 +875,12 @@ export default function App() {
                               )}
                             </td>
                             <td>
-                              <span className="badge badge-ok">Verified</span>
+                              <button
+                                className="btn btn-lime btn-sm"
+                                onClick={() => handleSimulateOpportunity(opp.candidate.id)}
+                              >
+                                Simulate
+                              </button>
                             </td>
                           </tr>
                         ))

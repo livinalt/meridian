@@ -146,7 +146,41 @@ impl HorizonMarketDataClient {
         let pools_json = http_get_json(&pools_url, self.config.timeout_secs)?;
         let now = current_unix_secs();
 
-        self.parse_horizon_responses(&ledger_json, &pools_json, now)
+        let (mut snapshot, health) =
+            self.parse_horizon_responses(&ledger_json, &pools_json, now)?;
+
+        // Best-effort: also fetch the live SDEX order book for the first XLM/credit pair
+        // found in Horizon pools so SpotArbitrageStrategy can compare SDEX AMM vs Orderbook.
+        if let Some((code, issuer)) = find_first_xlm_counter_asset(&pools_json) {
+            if let Ok(ob_pool) = self.fetch_sdex_orderbook_pool(&code, &issuer) {
+                if !snapshot.pools.iter().any(|p| p.pool_id == ob_pool.pool_id) {
+                    snapshot.pools.push(ob_pool);
+                }
+            }
+        }
+
+        Ok((snapshot, health))
+    }
+
+    fn fetch_sdex_orderbook_pool(
+        &self,
+        asset_code: &str,
+        asset_issuer: &str,
+    ) -> Result<PoolState, String> {
+        let asset_type = if asset_code.len() <= 4 {
+            "credit_alphanum4"
+        } else {
+            "credit_alphanum12"
+        };
+        let url = format!(
+            "{}/order_book?selling_asset_type=native&buying_asset_type={}&buying_asset_code={}&buying_asset_issuer={}&limit=5",
+            self.config.horizon_url.trim_end_matches('/'),
+            asset_type,
+            asset_code,
+            asset_issuer
+        );
+        let json = http_get_json(&url, self.config.timeout_secs)?;
+        parse_orderbook_as_pool(&json, &self.config.network_label, asset_code)
     }
 
     pub fn parse_horizon_responses(
@@ -338,6 +372,84 @@ fn normalize_horizon_asset(raw: &str) -> String {
     } else {
         raw.split(':').next().unwrap_or(raw).to_string()
     }
+}
+
+fn find_first_xlm_counter_asset(pools_json: &Value) -> Option<(String, String)> {
+    let records = pools_json["_embedded"]["records"].as_array()?;
+    for rec in records {
+        let Some(reserves) = rec["reserves"].as_array() else {
+            continue;
+        };
+        if reserves.len() != 2 {
+            continue;
+        }
+        let a0 = reserves[0]["asset"].as_str().unwrap_or("");
+        let a1 = reserves[1]["asset"].as_str().unwrap_or("");
+        if a0 == "native" {
+            if let Some((code, issuer)) = a1.split_once(':') {
+                return Some((code.to_string(), issuer.to_string()));
+            }
+        } else if a1 == "native" {
+            if let Some((code, issuer)) = a0.split_once(':') {
+                return Some((code.to_string(), issuer.to_string()));
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_orderbook_as_pool(
+    ob_json: &Value,
+    network: &str,
+    counter_asset: &str,
+) -> Result<PoolState, String> {
+    let bids = ob_json["bids"]
+        .as_array()
+        .ok_or_else(|| "missing bids in orderbook".to_string())?;
+    let asks = ob_json["asks"]
+        .as_array()
+        .ok_or_else(|| "missing asks in orderbook".to_string())?;
+
+    let top_ask = asks
+        .first()
+        .ok_or_else(|| "empty asks in orderbook".to_string())?;
+    let top_bid = bids
+        .first()
+        .ok_or_else(|| "empty bids in orderbook".to_string())?;
+
+    let ask_amount = top_ask["amount"]
+        .as_str()
+        .and_then(decimal_to_stroops)
+        .unwrap_or(0);
+    let bid_amount = top_bid["amount"]
+        .as_str()
+        .and_then(decimal_to_stroops)
+        .unwrap_or(0);
+    let ask_price: f64 = top_ask["price"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0.0);
+
+    if ask_amount == 0 || bid_amount == 0 || ask_price <= 0.0 {
+        return Err("orderbook depth or price is zero".into());
+    }
+
+    let reserve_xlm = ask_amount.saturating_add(bid_amount);
+    let reserve_counter = ((reserve_xlm as f64) * ask_price).round() as u128;
+    if reserve_counter == 0 {
+        return Err("computed counter reserve is zero".into());
+    }
+
+    Ok(PoolState {
+        pool_id: format!("sdex-ob-XLM-{counter_asset}"),
+        venue: "stellar-sdex-orderbook".into(),
+        network: network.to_string(),
+        asset_a: "XLM".into(),
+        asset_b: counter_asset.to_string(),
+        reserve_a: reserve_xlm,
+        reserve_b: reserve_counter,
+        fee_bps: 0,
+    })
 }
 
 /// Soroban RPC `StellarExecutionAdapter` targeting Stellar Testnet.
