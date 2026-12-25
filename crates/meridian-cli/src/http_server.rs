@@ -571,11 +571,11 @@ mod tests {
         let state = test_state();
         let assets = vec![AssetId::new("XLM")];
 
-        let html_resp = route_request("GET", "/", &"", &state, &assets);
+        let html_resp = route_request("GET", "/", "", &state, &assets);
         assert!(html_resp.starts_with("HTTP/1.1 200 OK"));
         assert!(html_resp.contains("Meridian Control Plane"));
 
-        let json_resp = route_request("GET", "/api/status", &"", &state, &assets);
+        let json_resp = route_request("GET", "/api/status", "", &state, &assets);
         assert!(json_resp.starts_with("HTTP/1.1 200 OK"));
         assert!(json_resp.contains("\"execution_mode\": \"paper\""));
 
@@ -598,10 +598,10 @@ mod tests {
         assert!(create_port.starts_with("HTTP/1.1 201 Created"));
         assert!(create_port.contains("\"active_portfolio_id\": \"desk-2\""));
 
-        let ks_on = route_request("POST", "/api/kill-switch/on", &"", &state, &assets);
+        let ks_on = route_request("POST", "/api/kill-switch/on", "", &state, &assets);
         assert!(ks_on.contains("\"kill_switch_active\": true"));
 
-        let not_found = route_request("GET", "/missing", &"", &state, &assets);
+        let not_found = route_request("GET", "/missing", "", &state, &assets);
         assert!(not_found.starts_with("HTTP/1.1 404 Not Found"));
     }
 }
