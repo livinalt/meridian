@@ -22,8 +22,18 @@ import {
 } from '@phosphor-icons/react';
 import type { DashboardSnapshot } from './types';
 
-type Tab = 'overview' | 'opportunities' | 'strategies' | 'portfolio' | 'safety' | 'profile';
+type Tab = 'overview' | 'opportunities' | 'strategies' | 'portfolio' | 'safety' | 'profile' | 'alerts';
 type Preset = 'conservative' | 'balanced' | 'aggressive';
+
+declare global {
+  interface Window {
+    freighterApi?: {
+      isConnected: () => Promise<{ isConnected: boolean } | boolean>;
+      requestAccess: () => Promise<{ address?: string } | string>;
+      getAddress?: () => Promise<{ address?: string }>;
+    };
+  }
+}
 
 const API_BASE = import.meta.env.VITE_API_BASE || '';
 const DONUT_COLORS = ['#A4F43D', '#649523', '#7BD92A', '#E2F5C4', '#4B5563'];
@@ -128,6 +138,12 @@ export default function App() {
   const [strategyModalTab, setStrategyModalTab] = useState<'form' | 'json'>('form');
   const [tradeModalOpen, setTradeModalOpen] = useState(false);
   const [notifModalOpen, setNotifModalOpen] = useState(false);
+  const [walletModalOpen, setWalletModalOpen] = useState(false);
+
+  // Connect & Sign In Wallet Modal state
+  const [connectPublicKey, setConnectPublicKey] = useState('');
+  const [connectLabel, setConnectLabel] = useState('My Testnet Wallet');
+  const [fundingBusy, setFundingBusy] = useState(false);
 
   // Advanced custom strategy form state
   const [stratId, setStratId] = useState('');
@@ -145,7 +161,7 @@ export default function App() {
   const [maxFeeBps, setMaxFeeBps] = useState('50');
   const [jsonStrategyInput, setJsonStrategyInput] = useState('');
 
-  // Connect wallet & deposit state
+  // Portfolio & deposit state
   const [portId, setPortId] = useState('');
   const [portLabel, setPortLabel] = useState('');
   const [portAccount, setPortAccount] = useState('');
@@ -243,6 +259,63 @@ export default function App() {
       throw new Error(payload.error || `Request failed (${res.status})`);
     }
     return payload;
+  }
+
+  async function handleConnectFreighter() {
+    try {
+      if (!window.freighterApi) {
+        throw new Error(
+          'Freighter extension not detected in this browser. Paste your Stellar Testnet G... key below instead.'
+        );
+      }
+      const res = await window.freighterApi.requestAccess();
+      const addr = typeof res === 'string' ? res : res?.address;
+      if (!addr) {
+        throw new Error('Could not read public key from Freighter.');
+      }
+      await postJson('/api/portfolios', {
+        id: `freighter-${addr.slice(-6).toLowerCase()}`,
+        label: 'Freighter Wallet',
+        account_id: addr,
+      });
+      setWalletModalOpen(false);
+      setNotice({ kind: 'ok', text: `Signed in with Freighter (${addr.slice(0, 6)}...${addr.slice(-4)}).` });
+      await fetchStatus();
+    } catch (err) {
+      setNotice({ kind: 'error', text: (err as Error).message });
+    }
+  }
+
+  async function handleFundAndConnectTestnet(fundFirst: boolean) {
+    const key = connectPublicKey.trim();
+    if (!key.startsWith('G') || key.length < 50) {
+      setNotice({ kind: 'error', text: 'Enter a valid Stellar public key starting with G...' });
+      return;
+    }
+    try {
+      setFundingBusy(true);
+      if (fundFirst) {
+        await postJson('/api/wallets/fund-testnet', { account_id: key });
+      }
+      await postJson('/api/portfolios', {
+        id: `testnet-${key.slice(-6).toLowerCase()}`,
+        label: connectLabel.trim() || 'Testnet Wallet',
+        account_id: key,
+      });
+      setWalletModalOpen(false);
+      setConnectPublicKey('');
+      setNotice({
+        kind: 'ok',
+        text: fundFirst
+          ? `Funded & connected Stellar Testnet wallet (${key.slice(0, 6)}...${key.slice(-4)}).`
+          : `Connected Stellar Testnet wallet (${key.slice(0, 6)}...${key.slice(-4)}).`,
+      });
+      await fetchStatus();
+    } catch (err) {
+      setNotice({ kind: 'error', text: (err as Error).message });
+    } finally {
+      setFundingBusy(false);
+    }
   }
 
   async function handleKillSwitch() {
@@ -451,7 +524,7 @@ export default function App() {
         default_network: profNetwork,
         preferred_currency: 'XLM',
       });
-      setNotice({ kind: 'ok', text: 'Profile and account settings saved.' });
+      setNotice({ kind: 'ok', text: 'Profile saved.' });
       await fetchStatus();
     } catch (err) {
       setNotice({ kind: 'error', text: (err as Error).message });
@@ -476,7 +549,7 @@ export default function App() {
         notify_on_trade: notifyTrade,
         notify_on_kill_switch: notifyKill,
       });
-      setNotice({ kind: 'ok', text: 'Notification channels synced and saved.' });
+      setNotice({ kind: 'ok', text: 'Alert channels saved and synced.' });
       await fetchStatus();
     } catch (err) {
       setNotice({ kind: 'error', text: (err as Error).message });
@@ -489,7 +562,7 @@ export default function App() {
       const channels: string[] = res.delivered_channels || [];
       setNotice({
         kind: 'ok',
-        text: `Test alert dispatched (${channels.length ? channels.join(', ') : 'in_app'}).`,
+        text: `Test alert sent (${channels.length ? channels.join(', ') : 'in_app'}).`,
       });
       await fetchStatus();
     } catch (err) {
@@ -544,11 +617,14 @@ export default function App() {
     return (
       <div className="shell">
         <div className="card">
-          <h2 className="card-title">Connecting to Meridian...</h2>
-          <p className="muted">
-            Start the backend with{' '}
-            <code>cargo run -p meridian-cli -- simulation --testnet --serve --bind 127.0.0.1:8090</code>.
-          </p>
+          <div className="empty-state">
+            <Pulse size={28} weight="bold" />
+            <strong>Backend Not Connected</strong>
+            <p>
+              Start the Meridian backend to stream live Stellar Testnet data:{' '}
+              <code>cargo run -p meridian-cli -- simulation --testnet --serve --bind 127.0.0.1:8090</code>
+            </p>
+          </div>
         </div>
       </div>
     );
@@ -591,22 +667,23 @@ export default function App() {
     );
   const featuredOpportunity = liveOpportunities[0] || null;
 
-  // Bar chart series: either Live Market Price Action or Market Scans
   const priceSlice = (data.price_history || []).slice(-10);
   const reportSlice = data.recent_reports.slice(-10);
+  const hasChartData =
+    (chartMode === 'price' && priceSlice.length > 0) ||
+    (chartMode === 'scans' && reportSlice.length > 0);
   const barPoints =
-    chartMode === 'price' && priceSlice.length > 0
+    chartMode === 'price'
       ? priceSlice.map((p) => ({
           label: String(p.sequence).slice(-4),
           val: p.price,
           display: p.price.toFixed(4),
         }))
-      : Array.from({ length: 10 }, (_, idx) => {
-          const rep = reportSlice[idx];
-          if (!rep) return { label: `L-${10 - idx}`, val: 0, display: '0' };
-          const val = rep.approved.length + rep.strategies_evaluated.length;
-          return { label: String(rep.sequence).slice(-4), val, display: String(val) };
-        });
+      : reportSlice.map((rep) => ({
+          label: String(rep.sequence).slice(-4),
+          val: rep.approved.length + rep.strategies_evaluated.length,
+          display: String(rep.approved.length + rep.strategies_evaluated.length),
+        }));
   const maxBar = Math.max(0.0001, ...barPoints.map((p) => p.val));
 
   const stratItems = data.strategy_pnl.length
@@ -632,14 +709,23 @@ export default function App() {
     };
   });
 
-  const navItems: Array<{ id: Tab; label: string; icon: ReactNode }> = [
+  // Top Header Navigation: strictly the 5 core sections (no Profile & Alerts in top nav)
+  const topNavItems: Array<{ id: Tab; label: string; icon: ReactNode }> = [
     { id: 'overview', label: 'Overview', icon: <House size={18} weight="bold" /> },
     { id: 'opportunities', label: 'Opportunities', icon: <Sparkle size={18} weight="bold" /> },
     { id: 'strategies', label: 'Strategies', icon: <Lightning size={18} weight="bold" /> },
     { id: 'portfolio', label: 'Portfolio', icon: <Wallet size={18} weight="bold" /> },
     { id: 'safety', label: 'Risk & Safety', icon: <ShieldCheck size={18} weight="bold" /> },
-    { id: 'profile', label: 'Profile & Alerts', icon: <Gear size={18} weight="bold" /> },
   ];
+
+  const pageHeading =
+    tab === 'overview'
+      ? greetingForHour()
+      : tab === 'profile'
+      ? 'User Profile'
+      : tab === 'alerts'
+      ? 'Alert Channels & Settings'
+      : topNavItems.find((n) => n.id === tab)?.label || 'Meridian';
 
   return (
     <div className="shell">
@@ -655,7 +741,7 @@ export default function App() {
         </div>
 
         <nav className="nav-pills" aria-label="Primary Navigation">
-          {navItems.map((item) => (
+          {topNavItems.map((item) => (
             <button
               key={item.id}
               className={`nav-pill ${tab === item.id ? 'active' : ''}`}
@@ -667,37 +753,47 @@ export default function App() {
         </nav>
 
         <div className="topbar-right">
-          <select
-            value={data.active_portfolio_id}
-            onChange={(e) => handleSelectPortfolio(e.target.value)}
-            aria-label="Active Wallet"
-            style={{ width: 'auto', minWidth: 160 }}
+          <button
+            className="btn btn-sm"
+            onClick={() => setWalletModalOpen(true)}
+            title="Connect or Switch Stellar Wallet"
           >
-            {data.portfolios.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.label}
-              </option>
-            ))}
-          </select>
+            <Wallet size={15} weight="bold" />
+            {activePortfolio?.account_id
+              ? `${activePortfolio.account_id.slice(0, 4)}...${activePortfolio.account_id.slice(-4)}`
+              : 'Connect Wallet'}
+          </button>
+
           <button
             className="icon-btn"
             onClick={() => setNotifModalOpen(true)}
-            aria-label="Notifications"
-            title="Notifications"
+            aria-label="Alerts"
+            title="Alerts"
           >
             <Bell size={18} weight="bold" />
             {data.unread_notifications > 0 && (
               <span className="notif-dot">{data.unread_notifications}</span>
             )}
           </button>
+
+          <button
+            className="icon-btn"
+            onClick={() => setTab('alerts')}
+            aria-label="Alert Settings"
+            title="Alert Channel Settings (Telegram, WhatsApp, Email)"
+          >
+            <Gear size={18} weight="bold" />
+          </button>
+
           <button
             className="icon-btn"
             onClick={() => setTab('profile')}
-            aria-label="Profile & Settings"
-            title={data.user_profile?.display_name || 'Profile & Settings'}
+            aria-label="User Profile"
+            title={data.user_profile?.display_name || 'User Profile'}
           >
             <UserCircle size={20} weight="bold" />
           </button>
+
           <button
             className={`btn ${data.kill_switch_active ? 'btn-safe' : 'btn-danger'}`}
             onClick={handleKillSwitch}
@@ -710,7 +806,7 @@ export default function App() {
 
       <div className="workspace">
         <aside className="rail" aria-label="Quick Switch">
-          {navItems.map((item) => (
+          {topNavItems.map((item) => (
             <button
               key={item.id}
               className={`rail-btn ${tab === item.id ? 'active' : ''}`}
@@ -726,15 +822,11 @@ export default function App() {
         <main>
           <div className="page-header">
             <div className="page-title">
-              <h1>
-                {tab === 'overview'
-                  ? greetingForHour()
-                  : navItems.find((n) => n.id === tab)?.label}
-              </h1>
+              <h1>{pageHeading}</h1>
               <p>
                 {tab === 'overview'
                   ? 'Your trading activity, live Stellar market prices, and opportunities at a glance.'
-                  : `Mode: ${data.execution_mode} · ${data.sources[0]?.detail || 'Stellar Testnet Synced'}`}
+                  : `Mode: ${data.execution_mode} · ${data.sources[0]?.detail || 'Waiting for Stellar Testnet sync'}`}
               </p>
             </div>
             <div className="chip-group">
@@ -742,9 +834,9 @@ export default function App() {
                 <ArrowsLeftRight size={15} weight="bold" />
                 Start Trade
               </button>
-              <button className="btn" onClick={() => setTab('portfolio')}>
+              <button className="btn" onClick={() => setWalletModalOpen(true)}>
                 <Plus size={15} weight="bold" />
-                Wallet &amp; Deposit
+                Connect Wallet
               </button>
             </div>
           </div>
@@ -766,11 +858,11 @@ export default function App() {
                     </button>
                   </div>
                   <div className="kpi-value">
-                    {formatAmount(xlmBalance, isOnChain)} {isOnChain ? 'XLM' : ''}
+                    {isOnChain ? `${formatAmount(xlmBalance, true)} XLM` : 'Not Connected'}
                   </div>
                   <div className="kpi-delta">
                     <TrendUp size={14} weight="bold" />
-                    {isOnChain ? 'Live Horizon balance' : `${data.balances.length} tracked assets`}
+                    {isOnChain ? 'Live Horizon balance' : 'Connect a Stellar wallet to sync'}
                   </div>
                 </div>
 
@@ -782,7 +874,7 @@ export default function App() {
                     </button>
                   </div>
                   <div className="kpi-value">
-                    {formatAmount(totalDeposit, isOnChain)} {isOnChain ? 'XLM' : ''}
+                    {formatAmount(totalDeposit, isOnChain)} {isOnChain ? 'XLM' : 'units'}
                   </div>
                   <div className="kpi-delta">
                     <TrendUp size={14} weight="bold" />
@@ -844,28 +936,36 @@ export default function App() {
                       </button>
                     </div>
                   </div>
-                  <div className="bar-chart">
-                    {barPoints.map((pt, i) => {
-                      const heightPct = Math.max(10, Math.round((pt.val / maxBar) * 100));
-                      return (
-                        <div key={`${pt.label}-${i}`} className="bar-col">
-                          <div
-                            className="bar-fill"
-                            style={{ height: `${heightPct}%` }}
-                            title={`Ledger ${pt.label}: ${pt.display}`}
-                          />
-                          <span className="bar-label">{pt.label}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
+                  {!hasChartData ? (
+                    <div className="empty-state">
+                      <TrendUp size={24} weight="bold" />
+                      <strong>No Market Session Data Yet</strong>
+                      <p>Waiting for live Stellar Testnet Horizon pool or order book updates.</p>
+                    </div>
+                  ) : (
+                    <div className="bar-chart">
+                      {barPoints.map((pt, i) => {
+                        const heightPct = Math.max(10, Math.round((pt.val / maxBar) * 100));
+                        return (
+                          <div key={`${pt.label}-${i}`} className="bar-col">
+                            <div
+                              className="bar-fill"
+                              style={{ height: `${heightPct}%` }}
+                              title={`Ledger ${pt.label}: ${pt.display}`}
+                            />
+                            <span className="bar-label">{pt.label}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 <div className="card">
                   <div className="card-head">
                     <h2 className="card-title">Featured Market Opportunity</h2>
-                    <span className="badge badge-ok">
-                      {featuredOpportunity ? 'Live Scan' : 'Monitoring'}
+                    <span className={`badge ${featuredOpportunity ? 'badge-ok' : 'badge-muted'}`}>
+                      {featuredOpportunity ? 'Live Scan' : 'Scanning'}
                     </span>
                   </div>
                   {featuredOpportunity ? (
@@ -921,16 +1021,18 @@ export default function App() {
                       </div>
                     </div>
                   ) : (
-                    <div className="tx-list">
-                      <p className="muted" style={{ margin: 0 }}>
-                        Scanning Stellar Testnet AMM pools and SDEX order books. No spread currently
-                        exceeds your <strong>{PRESETS[activePreset].label}</strong> fee &amp; safety threshold.
+                    <div className="empty-state">
+                      <Sparkle size={24} weight="bold" />
+                      <strong>No Profitable Spread Found Yet</strong>
+                      <p>
+                        Scanning Stellar Testnet pools. No spread currently beats your{' '}
+                        <strong>{PRESETS[activePreset].label}</strong> fee &amp; safety threshold.
                       </p>
-                      <div style={{ marginTop: 12, display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-                        <button className="btn btn-lime" onClick={() => setTradeModalOpen(true)}>
+                      <div style={{ marginTop: 8, display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+                        <button className="btn btn-lime btn-sm" onClick={() => setTradeModalOpen(true)}>
                           Start Manual Trade
                         </button>
-                        <button className="btn" onClick={() => setTab('strategies')}>
+                        <button className="btn btn-sm" onClick={() => setTab('strategies')}>
                           Adjust Preference
                         </button>
                       </div>
@@ -997,57 +1099,69 @@ export default function App() {
                       Full History
                     </button>
                   </div>
-                  <div className="tx-list">
-                    {data.recent_executions.length === 0 ? (
-                      data.recent_reports.slice(-4).reverse().map((r) => (
-                        <div key={`${r.source_id}-${r.sequence}`} className="tx-item">
-                          <div className="tx-left">
-                            <div className="icon-pill">
-                              <CheckCircle size={16} weight="bold" />
-                            </div>
-                            <div>
-                              <div className="tx-title tabular">Ledger {r.sequence}</div>
-                              <div className="tx-sub">
-                                Scanned {r.strategies_evaluated.length} strategies · {r.approved.length} found
+                  {data.recent_executions.length === 0 && data.recent_reports.length === 0 ? (
+                    <div className="empty-state">
+                      <ArrowsLeftRight size={24} weight="bold" />
+                      <strong>No Activity Yet</strong>
+                      <p>Connect a wallet or start a simulated trade to see live execution activity.</p>
+                    </div>
+                  ) : (
+                    <div className="tx-list">
+                      {data.recent_executions.length === 0
+                        ? data.recent_reports
+                            .slice(-4)
+                            .reverse()
+                            .map((r) => (
+                              <div key={`${r.source_id}-${r.sequence}`} className="tx-item">
+                                <div className="tx-left">
+                                  <div className="icon-pill">
+                                    <CheckCircle size={16} weight="bold" />
+                                  </div>
+                                  <div>
+                                    <div className="tx-title tabular">Ledger {r.sequence}</div>
+                                    <div className="tx-sub">
+                                      Scanned {r.strategies_evaluated.length} strategies · {r.approved.length} found
+                                    </div>
+                                  </div>
+                                </div>
+                                <span className="badge badge-muted">{r.mode}</span>
                               </div>
-                            </div>
-                          </div>
-                          <span className="badge badge-muted">{r.mode}</span>
-                        </div>
-                      ))
-                    ) : (
-                      data.recent_executions.slice(-5).reverse().map((e) => (
-                        <div key={e.idempotency_key} className="tx-item">
-                          <div className="tx-left">
-                            <div className="icon-pill">
-                              <ArrowsLeftRight size={16} weight="bold" />
-                            </div>
-                            <div>
-                              <div className="tx-title">{e.candidate_id}</div>
-                              <div className="tx-sub">
-                                {e.status} · {e.pnl_kind}
+                            ))
+                        : data.recent_executions
+                            .slice(-5)
+                            .reverse()
+                            .map((e) => (
+                              <div key={e.idempotency_key} className="tx-item">
+                                <div className="tx-left">
+                                  <div className="icon-pill">
+                                    <ArrowsLeftRight size={16} weight="bold" />
+                                  </div>
+                                  <div>
+                                    <div className="tx-title">{e.candidate_id}</div>
+                                    <div className="tx-sub">
+                                      {e.status} · {e.pnl_kind}
+                                    </div>
+                                  </div>
+                                </div>
+                                <div style={{ textAlign: 'right' }}>
+                                  <div className="tabular" style={{ fontWeight: 600, color: 'var(--ok)', fontSize: 13 }}>
+                                    +{e.net_profit} units
+                                  </div>
+                                  {e.tx_hash && (
+                                    <a
+                                      style={{ fontSize: 11 }}
+                                      href={`https://stellar.expert/explorer/testnet/tx/${e.tx_hash}`}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                    >
+                                      Explorer
+                                    </a>
+                                  )}
+                                </div>
                               </div>
-                            </div>
-                          </div>
-                          <div style={{ textAlign: 'right' }}>
-                            <div className="tabular" style={{ fontWeight: 600, color: 'var(--ok)', fontSize: 13 }}>
-                              +{e.net_profit} units
-                            </div>
-                            {e.tx_hash && (
-                              <a
-                                style={{ fontSize: 11 }}
-                                href={`https://stellar.expert/explorer/testnet/tx/${e.tx_hash}`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                              >
-                                Explorer
-                              </a>
-                            )}
-                          </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
+                            ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="card">
@@ -1057,41 +1171,49 @@ export default function App() {
                       Manage
                     </button>
                   </div>
-                  <div className="donut-wrap">
-                    <div className="donut-svg-box">
-                      <svg viewBox="0 0 42 42" width="144" height="144">
-                        <circle cx="21" cy="21" r="15.915" fill="transparent" stroke="#242832" strokeWidth="5.2" />
+                  {data.strategies.length === 0 ? (
+                    <div className="empty-state">
+                      <Lightning size={24} weight="bold" />
+                      <strong>No Active Strategies</strong>
+                      <p>Add or enable a strategy to start scanning markets.</p>
+                    </div>
+                  ) : (
+                    <div className="donut-wrap">
+                      <div className="donut-svg-box">
+                        <svg viewBox="0 0 42 42" width="144" height="144">
+                          <circle cx="21" cy="21" r="15.915" fill="transparent" stroke="#242832" strokeWidth="5.2" />
+                          {donutSegments.map((seg) => (
+                            <circle
+                              key={seg.label}
+                              cx="21"
+                              cy="21"
+                              r="15.915"
+                              fill="transparent"
+                              stroke={seg.color}
+                              strokeWidth="5.2"
+                              strokeDasharray={seg.dashArray}
+                              strokeDashoffset={seg.dashOffset}
+                            />
+                          ))}
+                        </svg>
+                        <div className="donut-center">
+                          <span>Top</span>
+                          <strong>{donutSegments[0]?.label || 'None'}</strong>
+                        </div>
+                      </div>
+                      <div className="legend">
                         {donutSegments.map((seg) => (
-                          <circle
-                            key={seg.label}
-                            cx="21"
-                            cy="21"
-                            r="15.915"
-                            fill="transparent"
-                            stroke={seg.color}
-                            strokeWidth="5.2"
-                            strokeDasharray={seg.dashArray}
-                            strokeDashoffset={seg.dashOffset}
-                          />
+                          <div key={seg.label} className="legend-row">
+                            <div className="legend-left">
+                              <span className="dot" style={{ background: seg.color }} />
+                              <span>{seg.label}</span>
+                            </div>
+                            <strong className="tabular">{seg.pct}%</strong>
+                          </div>
                         ))}
-                      </svg>
-                      <div className="donut-center">
-                        <span>Top</span>
-                        <strong>{donutSegments[0]?.label || 'None'}</strong>
                       </div>
                     </div>
-                    <div className="legend">
-                      {donutSegments.map((seg) => (
-                        <div key={seg.label} className="legend-row">
-                          <div className="legend-left">
-                            <span className="dot" style={{ background: seg.color }} />
-                            <span>{seg.label}</span>
-                          </div>
-                          <strong className="tabular">{seg.pct}%</strong>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+                  )}
                 </div>
               </div>
             </>
@@ -1104,26 +1226,29 @@ export default function App() {
                   <h2 className="card-title">Explainable Opportunities &amp; Plain-English AI Insights</h2>
                   <span className="badge badge-ok">{liveOpportunities.length} Ready</span>
                 </div>
-                <div className="table-scroll">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Market Pair</th>
-                        <th>Estimated Net Profit</th>
-                        <th>Estimated Fees</th>
-                        <th>AI Risk Explanation</th>
-                        <th>Action</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {liveOpportunities.length === 0 ? (
+                {liveOpportunities.length === 0 ? (
+                  <div className="empty-state">
+                    <Sparkle size={26} weight="bold" />
+                    <strong>No Profitable Opportunities Right Now</strong>
+                    <p>
+                      Meridian is scanning Stellar Testnet markets. Any spread that clears your fees and
+                      safety limits will appear here with plain-English risk analysis.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="table-scroll">
+                    <table>
+                      <thead>
                         <tr>
-                          <td colSpan={5} className="muted">
-                            Meridian is actively scanning Stellar Testnet markets. No spread currently beats your fees and safety threshold.
-                          </td>
+                          <th>Market Pair</th>
+                          <th>Estimated Net Profit</th>
+                          <th>Estimated Fees</th>
+                          <th>AI Risk Explanation</th>
+                          <th>Action</th>
                         </tr>
-                      ) : (
-                        liveOpportunities.map((opp, idx) => {
+                      </thead>
+                      <tbody>
+                        {liveOpportunities.map((opp, idx) => {
                           const returnPct =
                             opp.candidate.estimated_costs > 0
                               ? ((opp.expected_net_profit / (opp.candidate.estimated_costs * 100)) * 100).toFixed(2)
@@ -1163,40 +1288,39 @@ export default function App() {
                               </td>
                             </tr>
                           );
-                        })
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
 
-              {/* Live Market & Orderbook Depth */}
               <div className="card">
                 <div className="card-head">
                   <h2 className="card-title">Live Stellar Market Pools &amp; SDEX Order Book</h2>
                   <span className="chip">{(data.market_pools || []).length} Venues</span>
                 </div>
-                <div className="table-scroll">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Pair</th>
-                        <th>Venue</th>
-                        <th>Implied Price</th>
-                        <th>Base Reserve</th>
-                        <th>Quote Reserve</th>
-                        <th>Pool Fee</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(data.market_pools || []).length === 0 ? (
+                {(data.market_pools || []).length === 0 ? (
+                  <div className="empty-state">
+                    <Pulse size={26} weight="bold" />
+                    <strong>No Live Pool Data Loaded</strong>
+                    <p>Start the backend with <code>--testnet</code> to stream Horizon AMM pools and SDEX order books.</p>
+                  </div>
+                ) : (
+                  <div className="table-scroll">
+                    <table>
+                      <thead>
                         <tr>
-                          <td colSpan={6} className="muted">
-                            Waiting for live market snapshot...
-                          </td>
+                          <th>Pair</th>
+                          <th>Venue</th>
+                          <th>Implied Price</th>
+                          <th>Base Reserve</th>
+                          <th>Quote Reserve</th>
+                          <th>Pool Fee</th>
                         </tr>
-                      ) : (
-                        data.market_pools.slice(0, 12).map((pool) => (
+                      </thead>
+                      <tbody>
+                        {data.market_pools.slice(0, 12).map((pool) => (
                           <tr key={pool.pool_id}>
                             <td>
                               <strong>{pool.pair}</strong>
@@ -1213,11 +1337,11 @@ export default function App() {
                             </td>
                             <td>{(pool.fee_bps / 100).toFixed(2)}%</td>
                           </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1255,7 +1379,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Full-Width Active Strategies Card */}
               <div className="card">
                 <div className="card-head">
                   <h2 className="card-title">Active Strategies</h2>
@@ -1267,42 +1390,50 @@ export default function App() {
                     Advanced Custom Strategy
                   </button>
                 </div>
-                <div className="table-scroll">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Name</th>
-                        <th>Strategy Type</th>
-                        <th>Status</th>
-                        <th>Action</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {data.strategies.map((s) => (
-                        <tr key={s.id}>
-                          <td>
-                            <strong>{s.name}</strong>
-                            <div className="tx-sub">{s.id}</div>
-                          </td>
-                          <td>{plainStrategyType(s.kind)}</td>
-                          <td>
-                            <span className={`badge ${s.enabled ? 'badge-ok' : 'badge-muted'}`}>
-                              {s.enabled ? 'active' : 'paused'}
-                            </span>
-                          </td>
-                          <td>
-                            <button
-                              className="btn btn-sm"
-                              onClick={() => handleToggleStrategy(s.id, s.enabled)}
-                            >
-                              {s.enabled ? 'Pause' : 'Enable'}
-                            </button>
-                          </td>
+                {data.strategies.length === 0 ? (
+                  <div className="empty-state">
+                    <Lightning size={26} weight="bold" />
+                    <strong>No Strategies Registered</strong>
+                    <p>Click &ldquo;Advanced Custom Strategy&rdquo; to create or upload your first strategy.</p>
+                  </div>
+                ) : (
+                  <div className="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Name</th>
+                          <th>Strategy Type</th>
+                          <th>Status</th>
+                          <th>Action</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody>
+                        {data.strategies.map((s) => (
+                          <tr key={s.id}>
+                            <td>
+                              <strong>{s.name}</strong>
+                              <div className="tx-sub">{s.id}</div>
+                            </td>
+                            <td>{plainStrategyType(s.kind)}</td>
+                            <td>
+                              <span className={`badge ${s.enabled ? 'badge-ok' : 'badge-muted'}`}>
+                                {s.enabled ? 'active' : 'paused'}
+                              </span>
+                            </td>
+                            <td>
+                              <button
+                                className="btn btn-sm"
+                                onClick={() => handleToggleStrategy(s.id, s.enabled)}
+                              >
+                                {s.enabled ? 'Pause' : 'Enable'}
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1313,35 +1444,47 @@ export default function App() {
                 <div className="card">
                   <div className="card-head">
                     <h2 className="card-title">Connected Stellar Wallets &amp; Meridian Deposits</h2>
+                    <button className="btn btn-lime btn-sm" onClick={() => setWalletModalOpen(true)}>
+                      <Plus size={14} weight="bold" />
+                      Connect &amp; Sign In
+                    </button>
                   </div>
-                  <div className="mini-accounts" style={{ marginBottom: 24 }}>
-                    {data.portfolios.map((p) => {
-                      const onChain = Boolean(p.account_id);
-                      const xlm = p.balances.find((b) => b.asset === 'XLM')?.available ?? 0;
-                      return (
-                        <div
-                          key={p.id}
-                          className={`mini-card ${p.active ? 'active-card' : ''}`}
-                          onClick={() => handleSelectPortfolio(p.id)}
-                        >
-                          <div className="kpi-top">
-                            <span style={{ fontWeight: 600, fontSize: 13 }}>{p.label}</span>
-                            <div className="icon-pill" style={{ width: 32, height: 32 }}>
-                              <CurrencyCircleDollar size={16} weight="bold" />
+                  {data.portfolios.length === 0 ? (
+                    <div className="empty-state">
+                      <Wallet size={26} weight="bold" />
+                      <strong>No Wallets Connected</strong>
+                      <p>Connect your Freighter or Stellar Testnet wallet to sync live balances.</p>
+                    </div>
+                  ) : (
+                    <div className="mini-accounts" style={{ marginBottom: 24 }}>
+                      {data.portfolios.map((p) => {
+                        const onChain = Boolean(p.account_id);
+                        const xlm = p.balances.find((b) => b.asset === 'XLM')?.available ?? 0;
+                        return (
+                          <div
+                            key={p.id}
+                            className={`mini-card ${p.active ? 'active-card' : ''}`}
+                            onClick={() => handleSelectPortfolio(p.id)}
+                          >
+                            <div className="kpi-top">
+                              <span style={{ fontWeight: 600, fontSize: 13 }}>{p.label}</span>
+                              <div className="icon-pill" style={{ width: 32, height: 32 }}>
+                                <CurrencyCircleDollar size={16} weight="bold" />
+                              </div>
+                            </div>
+                            <div className="mini-foot">
+                              <strong className="tabular" style={{ fontSize: 16 }}>
+                                {formatAmount(xlm, onChain)} {onChain ? 'XLM' : ''}
+                              </strong>
+                              <span className="acct-tag">
+                                {p.account_id ? `··· ${p.account_id.slice(-4)}` : p.id}
+                              </span>
                             </div>
                           </div>
-                          <div className="mini-foot">
-                            <strong className="tabular" style={{ fontSize: 16 }}>
-                              {formatAmount(xlm, onChain)} {onChain ? 'XLM' : ''}
-                            </strong>
-                            <span className="acct-tag">
-                              {p.account_id ? `··· ${p.account_id.slice(-4)}` : p.id}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                        );
+                      })}
+                    </div>
+                  )}
 
                   <h3 className="card-title" style={{ fontSize: 14, marginBottom: 12 }}>
                     Deposit into Meridian Vault
@@ -1376,7 +1519,7 @@ export default function App() {
 
                 <div className="card">
                   <div className="card-head">
-                    <h2 className="card-title">Connect Stellar Testnet Wallet</h2>
+                    <h2 className="card-title">Add Manual / Simulated Wallet</h2>
                   </div>
                   <form onSubmit={handleCreatePortfolio}>
                     <div className="form-grid">
@@ -1404,7 +1547,7 @@ export default function App() {
                     <div className="form-actions">
                       <button className="btn btn-lime" type="submit">
                         <Plus size={15} weight="bold" />
-                        Connect &amp; Sync Wallet
+                        Add &amp; Sync Wallet
                       </button>
                     </div>
                   </form>
@@ -1419,26 +1562,26 @@ export default function App() {
                     Initiate New Trade
                   </button>
                 </div>
-                <div className="table-scroll">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Trade / Opportunity</th>
-                        <th>Status</th>
-                        <th>Result Type</th>
-                        <th>Net Profit</th>
-                        <th>Stellar Explorer</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {data.recent_executions.length === 0 ? (
+                {data.recent_executions.length === 0 ? (
+                  <div className="empty-state">
+                    <ArrowsLeftRight size={26} weight="bold" />
+                    <strong>No Trades Executed Yet</strong>
+                    <p>Click &ldquo;Initiate New Trade&rdquo; to simulate or execute your first Stellar Testnet trade.</p>
+                  </div>
+                ) : (
+                  <div className="table-scroll">
+                    <table>
+                      <thead>
                         <tr>
-                          <td colSpan={5} className="muted">
-                            No simulated or live trades executed yet. Click &ldquo;Initiate New Trade&rdquo; to start one.
-                          </td>
+                          <th>Trade / Opportunity</th>
+                          <th>Status</th>
+                          <th>Result Type</th>
+                          <th>Net Profit</th>
+                          <th>Stellar Explorer</th>
                         </tr>
-                      ) : (
-                        [...data.recent_executions].reverse().map((e) => (
+                      </thead>
+                      <tbody>
+                        {[...data.recent_executions].reverse().map((e) => (
                           <tr key={e.idempotency_key}>
                             <td>{e.candidate_id}</td>
                             <td>{e.status}</td>
@@ -1458,11 +1601,11 @@ export default function App() {
                               )}
                             </td>
                           </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1523,11 +1666,12 @@ export default function App() {
             </div>
           )}
 
+          {/* Separate Page: User Profile */}
           {tab === 'profile' && (
-            <div className="page-grid">
-              <div className="card">
+            <div className="page-stack">
+              <div className="card" style={{ maxWidth: 720 }}>
                 <div className="card-head">
-                  <h2 className="card-title">User Profile &amp; Account Connection</h2>
+                  <h2 className="card-title">User Profile &amp; Sign-In Method</h2>
                   <span className="badge badge-ok">{profAuth}</span>
                 </div>
                 <form onSubmit={handleSaveProfile}>
@@ -1543,7 +1687,7 @@ export default function App() {
                     <label>
                       Wallet / Auth Method
                       <select value={profAuth} onChange={(e) => setProfAuth(e.target.value)}>
-                        <option value="stellar_wallet">Direct Stellar Wallet (G...)</option>
+                        <option value="stellar_wallet">Direct Stellar Wallet (G... / Freighter)</option>
                         <option value="privy_embedded">Privy Embedded Wallet (Optional)</option>
                         <option value="passkey_local">Local Keystore</option>
                       </select>
@@ -1556,23 +1700,27 @@ export default function App() {
                       </select>
                     </label>
                   </div>
-                  <p className="muted" style={{ fontSize: 12, marginTop: 12 }}>
-                    Note: Meridian currently connects directly to Stellar Testnet wallets without
-                    requiring Privy. If you enable Privy later for social/email login, your profile
-                    preference is already tracked here.
-                  </p>
                   <div className="form-actions">
                     <button className="btn btn-lime" type="submit">
                       <CheckCircle size={15} weight="bold" />
                       Save Profile
                     </button>
+                    <button type="button" className="btn" onClick={() => setTab('alerts')}>
+                      <Gear size={15} weight="bold" />
+                      Go to Alert Settings
+                    </button>
                   </div>
                 </form>
               </div>
+            </div>
+          )}
 
-              <div className="card">
+          {/* Separate Page: Alert Channel Settings */}
+          {tab === 'alerts' && (
+            <div className="page-stack">
+              <div className="card" style={{ maxWidth: 760 }}>
                 <div className="card-head">
-                  <h2 className="card-title">Notifications (In-App, Telegram, WhatsApp, Email)</h2>
+                  <h2 className="card-title">Alert Channels (In-App, Telegram, WhatsApp, Email)</h2>
                   <button type="button" className="btn btn-sm" onClick={handleSendTestAlert}>
                     <Bell size={14} weight="bold" />
                     Send Test Alert
@@ -1649,7 +1797,7 @@ export default function App() {
 
                   <div className="form-actions">
                     <button className="btn btn-lime" type="submit">
-                      Save Notification Settings
+                      Save Alert Settings
                     </button>
                   </div>
                 </form>
@@ -1659,7 +1807,66 @@ export default function App() {
         </main>
       </div>
 
-      {/* Modal: Advanced Custom Strategy (Guided Form OR JSON Upload/Paste) */}
+      {/* Modal: Connect & Sign In with Stellar Wallet */}
+      {walletModalOpen && (
+        <div className="modal-backdrop" onClick={() => setWalletModalOpen(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="card-head">
+              <h2 className="card-title">Connect &amp; Sign In with Stellar Wallet</h2>
+              <button className="arrow-badge" onClick={() => setWalletModalOpen(false)} aria-label="Close">
+                <X size={16} weight="bold" />
+              </button>
+            </div>
+
+            <div style={{ marginBottom: 20 }}>
+              <button type="button" className="btn btn-lime" style={{ width: '100%' }} onClick={handleConnectFreighter}>
+                <Wallet size={16} weight="bold" />
+                Sign In with Freighter Extension
+              </button>
+            </div>
+
+            <div className="form-grid">
+              <label style={{ gridColumn: '1 / -1' }}>
+                Or Enter Stellar Testnet Public Key (G...)
+                <input
+                  value={connectPublicKey}
+                  onChange={(e) => setConnectPublicKey(e.target.value)}
+                  placeholder="G..."
+                />
+              </label>
+              <label style={{ gridColumn: '1 / -1' }}>
+                Wallet Label
+                <input
+                  value={connectLabel}
+                  onChange={(e) => setConnectLabel(e.target.value)}
+                  placeholder="My Testnet Wallet"
+                />
+              </label>
+            </div>
+
+            <div className="form-actions">
+              <button
+                type="button"
+                className="btn btn-lime"
+                disabled={fundingBusy}
+                onClick={() => handleFundAndConnectTestnet(false)}
+              >
+                Connect &amp; Sync Balances
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={fundingBusy}
+                onClick={() => handleFundAndConnectTestnet(true)}
+              >
+                {fundingBusy ? 'Funding via Friendbot...' : 'Fund with Friendbot & Connect'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Advanced Custom Strategy */}
       {strategyModalOpen && (
         <div className="modal-backdrop" onClick={() => setStrategyModalOpen(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
@@ -1897,53 +2104,51 @@ export default function App() {
         </div>
       )}
 
-      {/* Modal: In-App Notifications Center */}
+      {/* Modal: Notifications (Alerts Only + Empty State) */}
       {notifModalOpen && (
         <div className="modal-backdrop" onClick={() => setNotifModalOpen(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="card-head">
-              <h2 className="card-title">Platform Notifications</h2>
+              <h2 className="card-title">Alerts</h2>
               <div className="chip-group">
-                <button className="chip" onClick={handleMarkAllRead}>
-                  Mark all read
-                </button>
+                {(data.notifications || []).length > 0 && (
+                  <button className="chip" onClick={handleMarkAllRead}>
+                    Mark all read
+                  </button>
+                )}
                 <button className="arrow-badge" onClick={() => setNotifModalOpen(false)} aria-label="Close">
                   <X size={16} weight="bold" />
                 </button>
               </div>
             </div>
-            <div className="tx-list">
-              {(data.notifications || []).length === 0 ? (
-                <p className="muted">No notifications yet. Trigger a test alert or initiate a trade.</p>
-              ) : (
-                [...data.notifications].reverse().map((n) => (
+            {(data.notifications || []).length === 0 ? (
+              <div className="empty-state">
+                <Bell size={28} weight="bold" />
+                <strong>No Alerts Yet</strong>
+                <p>
+                  You will see real-time alerts here when opportunities are found, trades are simulated or
+                  executed, or the Emergency Stop is triggered.
+                </p>
+              </div>
+            ) : (
+              <div className="tx-list">
+                {[...data.notifications].reverse().map((n) => (
                   <div key={n.id} className="tx-item">
                     <div>
                       <div className="tx-title">
                         {n.title}{' '}
-                        {!n.read && <span className="badge badge-ok" style={{ marginLeft: 6 }}>new</span>}
+                        {!n.read && (
+                          <span className="badge badge-ok" style={{ marginLeft: 6 }}>
+                            new
+                          </span>
+                        )}
                       </div>
                       <div className="tx-sub wrap-cell">{n.message}</div>
-                      <div className="tx-sub">
-                        Channels: {(n.delivered_channels || []).join(', ') || 'in_app'}
-                      </div>
                     </div>
                   </div>
-                ))
-              )}
-            </div>
-            <div className="form-actions">
-              <button
-                className="btn btn-lime"
-                onClick={() => {
-                  setNotifModalOpen(false);
-                  setTab('profile');
-                }}
-              >
-                <Gear size={15} weight="bold" />
-                Configure Telegram / WhatsApp / Email
-              </button>
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

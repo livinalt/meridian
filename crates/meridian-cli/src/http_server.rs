@@ -45,6 +45,11 @@ struct DepositRequest {
 }
 
 #[derive(Debug, Deserialize)]
+struct FundTestnetRequest {
+    account_id: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct InitiateTradeRequest {
     funding_source: String,
     asset: String,
@@ -315,6 +320,26 @@ pub fn route_request(
             let snap = guard.dashboard_snapshot(current_unix_secs(), tracked_assets);
             let json = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into());
             http_response(200, "OK", "application/json", &json)
+        }
+        ("POST", "/api/wallets/fund-testnet") => {
+            let req: FundTestnetRequest = match serde_json::from_str(body) {
+                Ok(r) => r,
+                Err(err) => return json_error(400, "Bad Request", &err.to_string()),
+            };
+            let horizon = HorizonMarketDataClient::new(StellarTestnetConfig::default());
+            match horizon.fund_testnet_account(req.account_id.trim()) {
+                Ok(tx_hash) => {
+                    let payload = serde_json::json!({
+                        "status": "funded",
+                        "account_id": req.account_id.trim(),
+                        "tx_hash": tx_hash,
+                    });
+                    let json =
+                        serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into());
+                    http_response(200, "OK", "application/json", &json)
+                }
+                Err(err) => json_error(400, "Bad Request", &err),
+            }
         }
         ("POST", "/api/trades/initiate") => {
             let req: InitiateTradeRequest = match serde_json::from_str(body) {
