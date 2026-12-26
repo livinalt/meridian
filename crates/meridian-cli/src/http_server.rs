@@ -329,6 +329,21 @@ pub fn route_request(
             let json = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into());
             http_response(200, "OK", "application/json", &json)
         }
+        ("POST", "/api/portfolios/withdraw") => {
+            let req: DepositRequest = match serde_json::from_str(body) {
+                Ok(r) => r,
+                Err(err) => return json_error(400, "Bad Request", &err.to_string()),
+            };
+            let mut guard = state.lock().expect("control plane lock poisoned");
+            if let Err(err) =
+                guard.withdraw_from_active_portfolio(AssetId::new(req.asset.trim()), req.amount)
+            {
+                return json_error(400, "Bad Request", &err.to_string());
+            }
+            let snap = guard.dashboard_snapshot(current_unix_secs(), tracked_assets);
+            let json = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into());
+            http_response(200, "OK", "application/json", &json)
+        }
         ("POST", "/api/wallets/fund-testnet") => {
             let req: FundTestnetRequest = match serde_json::from_str(body) {
                 Ok(r) => r,

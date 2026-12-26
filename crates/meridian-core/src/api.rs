@@ -423,6 +423,33 @@ impl ControlPlaneState {
         Ok(*entry)
     }
 
+    pub fn withdraw_from_active_portfolio(
+        &mut self,
+        asset: AssetId,
+        amount: u128,
+    ) -> Result<u128, ControlPlaneError> {
+        if amount == 0 {
+            return Err(ControlPlaneError::InvalidRequest(
+                "withdraw amount must be positive".into(),
+            ));
+        }
+        let id = self.active_portfolio_id.clone();
+        let slot = self
+            .portfolios
+            .get_mut(&id)
+            .expect("active portfolio must exist");
+        let available = slot.vault_deposits.get(&asset).copied().unwrap_or(0);
+        if available < amount {
+            return Err(ControlPlaneError::InvalidRequest(format!(
+                "insufficient Meridian vault deposit for {}: requested {}, available {}",
+                asset.0, amount, available
+            )));
+        }
+        let remaining = available - amount;
+        slot.vault_deposits.insert(asset, remaining);
+        Ok(remaining)
+    }
+
     pub fn deduct_vault_deposit(
         &mut self,
         asset: &AssetId,

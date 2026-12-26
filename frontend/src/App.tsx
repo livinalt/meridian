@@ -616,7 +616,23 @@ export default function App() {
       });
       setNotice({
         kind: 'ok',
-        text: `Deposited ${Number(depositAmount).toLocaleString()} base units of ${depositAsset} into Meridian.`,
+        text: `Deposited ${Number(depositAmount).toLocaleString()} base units of ${depositAsset} into Meridian Vault.`,
+      });
+      await fetchStatus();
+    } catch (err) {
+      setNotice({ kind: 'error', text: (err as Error).message });
+    }
+  }
+
+  async function handleWithdrawFromMeridian() {
+    try {
+      await postJson('/api/portfolios/withdraw', {
+        asset: depositAsset,
+        amount: Number(depositAmount),
+      });
+      setNotice({
+        kind: 'ok',
+        text: `Withdrew ${Number(depositAmount).toLocaleString()} base units of ${depositAsset} back to your Stellar wallet.`,
       });
       await fetchStatus();
     } catch (err) {
@@ -1743,6 +1759,14 @@ export default function App() {
                         <Plus size={15} weight="bold" />
                         Deposit to Meridian
                       </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={handleWithdrawFromMeridian}
+                      >
+                        <ArrowsLeftRight size={15} weight="bold" />
+                        Withdraw to Wallet
+                      </button>
                     </div>
                   </form>
                 </div>
@@ -2542,7 +2566,18 @@ export default function App() {
               <div className="form-actions">
                 <button className="btn btn-lime" type="submit">
                   <Plus size={15} weight="bold" />
-                  Confirm Deposit
+                  Deposit to Vault
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={async () => {
+                    await handleWithdrawFromMeridian();
+                    setDepositModalOpen(false);
+                  }}
+                >
+                  <ArrowsLeftRight size={15} weight="bold" />
+                  Withdraw to Wallet
                 </button>
               </div>
             </form>

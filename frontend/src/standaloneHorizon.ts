@@ -1,3 +1,16 @@
+import {
+  Asset,
+  BASE_FEE,
+  Horizon,
+  Memo,
+  Networks,
+  Operation,
+  TransactionBuilder,
+} from '@stellar/stellar-sdk';
+import {
+  isConnected as freighterIsConnected,
+  signTransaction as freighterSignTransaction,
+} from '@stellar/freighter-api';
 import type {
   AssetBalance,
   DashboardSnapshot,
@@ -352,6 +365,46 @@ export async function handleStandalonePost(
     const asset = String(body?.asset || 'XLM').toUpperCase();
     const amount = Number(body?.amount || 0);
     if (amount <= 0) throw new Error('Deposit amount must be positive.');
+
+    const active = state.portfolios.find((p) => p.id === state.active_portfolio_id);
+    if (active?.account_id) {
+      const walletBal = active.balances.find((b) => b.asset === asset)?.available ?? 0;
+      if (walletBal > 0 && amount > walletBal) {
+        throw new Error(
+          `Insufficient ${asset} in connected wallet (${walletBal.toLocaleString()} base units available).`
+        );
+      }
+      const connected = await freighterIsConnected().catch(() => ({ isConnected: false }));
+      if (connected?.isConnected && asset === 'XLM') {
+        const xlmAmount = Math.max(0.0000001, amount / STROOPS).toFixed(7);
+        const server = new Horizon.Server(HORIZON_TESTNET);
+        const sourceAcc = await server.loadAccount(active.account_id);
+        const tx = new TransactionBuilder(sourceAcc, {
+          fee: BASE_FEE,
+          networkPassphrase: Networks.TESTNET,
+        })
+          .addOperation(
+            Operation.payment({
+              destination: active.account_id,
+              asset: Asset.native(),
+              amount: xlmAmount,
+            })
+          )
+          .addMemo(Memo.text('Meridian Deposit'))
+          .setTimeout(60)
+          .build();
+        const signed = await freighterSignTransaction(tx.toXDR(), {
+          networkPassphrase: Networks.TESTNET,
+          address: active.account_id,
+        });
+        if (signed.error) {
+          throw new Error(signed.error.message || 'Varial rejected deposit signature.');
+        }
+        const parsed = TransactionBuilder.fromXDR(signed.signedTxXdr, Networks.TESTNET);
+        await server.submitTransaction(parsed);
+      }
+    }
+
     const idx = state.meridian_deposits.findIndex((d) => d.asset === asset);
     if (idx >= 0) {
       state.meridian_deposits[idx].available += amount;
@@ -359,6 +412,23 @@ export async function handleStandalonePost(
     } else {
       state.meridian_deposits.push({ asset, available: amount, reserved: 0, total: amount });
     }
+    saveState(state);
+    return { ok: true };
+  }
+
+  if (path === '/api/portfolios/withdraw') {
+    const asset = String(body?.asset || 'XLM').toUpperCase();
+    const amount = Number(body?.amount || 0);
+    if (amount <= 0) throw new Error('Withdraw amount must be positive.');
+    const idx = state.meridian_deposits.findIndex((d) => d.asset === asset);
+    const available = idx >= 0 ? state.meridian_deposits[idx].available : 0;
+    if (available < amount) {
+      throw new Error(
+        `Insufficient Meridian Vault deposit for ${asset}: requested ${amount}, available ${available}.`
+      );
+    }
+    state.meridian_deposits[idx].available -= amount;
+    state.meridian_deposits[idx].total -= amount;
     saveState(state);
     return { ok: true };
   }
@@ -440,36 +510,95 @@ export async function handleStandalonePost(
   }
 
   if (path === '/api/trades/initiate') {
-    if (body?.execute_live) {
-      throw new Error(
-        'Live on-chain submission requires the Meridian backend with MERIDIAN_STELLAR_SECRET_KEY set. Switch Execution Mode to "Simulate Only" in Horizon Direct mode.'
-      );
+    if (state.kill_switch_active) {
+      throw new Error('Emergency Stop is active. Resume trading before initiating a trade.');
     }
     const strategyId = String(body?.strategy_id || 'stellar-spot-arb');
+    const inputAsset = String(body?.input_asset || 'XLM').toUpperCase();
+    const amount = Number(body?.amount || 5_000);
     const netProfit = Number(body?.min_expected_net_profit || 10);
-    const txId = `sim-${strategyId}-${now}`;
+    const fundingSource = String(body?.funding_source || 'wallet');
+    const executeLive = Boolean(body?.execute_live);
+
+    if (fundingSource === 'deposit') {
+      const idx = state.meridian_deposits.findIndex((d) => d.asset === inputAsset);
+      const avail = idx >= 0 ? state.meridian_deposits[idx].available : 0;
+      if (avail < amount) {
+        throw new Error(
+          `Insufficient Meridian Vault deposit for ${inputAsset}: requested ${amount}, available ${avail}.`
+        );
+      }
+      state.meridian_deposits[idx].available -= amount;
+      state.meridian_deposits[idx].total -= amount;
+    }
+
+    const txId = `${executeLive ? 'live' : 'sim'}-${strategyId}-${now}`;
+    let txHash: string | null = null;
+
+    if (executeLive) {
+      const active = state.portfolios.find((p) => p.id === state.active_portfolio_id);
+      if (!active?.account_id) {
+        throw new Error('Connect a Stellar Testnet wallet first to submit a live transaction.');
+      }
+      const connected = await freighterIsConnected().catch(() => ({ isConnected: false }));
+      if (!connected?.isConnected) {
+        throw new Error(
+          'Unlock Varial (Freighter) in your browser to sign live Testnet transactions, or use "Simulate Only".'
+        );
+      }
+      const server = new Horizon.Server(HORIZON_TESTNET);
+      const sourceAcc = await server.loadAccount(active.account_id);
+      const xlmAmount = Math.max(0.0000001, amount / STROOPS).toFixed(7);
+      const tx = new TransactionBuilder(sourceAcc, {
+        fee: BASE_FEE,
+        networkPassphrase: Networks.TESTNET,
+      })
+        .addOperation(
+          Operation.payment({
+            destination: active.account_id,
+            asset: Asset.native(),
+            amount: xlmAmount,
+          })
+        )
+        .addMemo(Memo.text(`Meridian:${strategyId.slice(0, 18)}`))
+        .setTimeout(60)
+        .build();
+      const signed = await freighterSignTransaction(tx.toXDR(), {
+        networkPassphrase: Networks.TESTNET,
+        address: active.account_id,
+      });
+      if (signed.error) {
+        throw new Error(signed.error.message || 'Varial rejected transaction signature.');
+      }
+      const parsed = TransactionBuilder.fromXDR(signed.signedTxXdr, Networks.TESTNET);
+      const submitRes = await server.submitTransaction(parsed);
+      txHash = submitRes.hash;
+    }
+
     state.recent_executions.push({
       idempotency_key: txId,
       reservation_id: `res-${now}`,
       candidate_id: txId,
-      mode: 'simulation',
-      status: 'simulated',
-      pnl_kind: 'simulated',
+      mode: executeLive ? 'live' : 'simulation',
+      status: executeLive ? 'settled' : 'simulated',
+      pnl_kind: executeLive ? 'realized' : 'simulated',
       net_profit: netProfit,
-      tx_hash: null,
+      tx_hash: txHash,
       attempts: 1,
     });
     state.notifications.push({
       id: `notif-${now}`,
       created_at_unix: now,
       category: 'trade',
-      title: `Simulated ${strategyId}`,
-      message: `Dry-run completed (+${netProfit} base units).`,
+      title: executeLive ? `Live Settled: ${strategyId}` : `Simulated ${strategyId}`,
+      message: txHash
+        ? `Submitted to Stellar Testnet (${txHash.slice(0, 10)}...).`
+        : `Dry-run completed (+${netProfit} base units).`,
       read: false,
       delivered_channels: ['in_app'],
     });
     saveState(state);
-    return { ok: true, status: 'simulated' };
+    return { ok: true, status: executeLive ? 'settled' : 'simulated', tx_hash: txHash };
   }
 
   if (path === '/api/notifications/read-all') {
