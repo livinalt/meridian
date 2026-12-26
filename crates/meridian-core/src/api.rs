@@ -372,14 +372,30 @@ impl ControlPlaneState {
         self.portfolios.insert(
             id.clone(),
             PortfolioSlot {
-                label,
-                account_id,
+                label: label.clone(),
+                account_id: account_id.clone(),
                 capital_manager,
                 vault_deposits: BTreeMap::new(),
             },
         );
         if make_active {
             self.active_portfolio_id = id;
+            if let Some(ref acct) = account_id {
+                if self.user_profile.auth_provider == "guest"
+                    || self.user_profile.display_name == "Guest"
+                    || self.user_profile.display_name == "Stellar Trader"
+                {
+                    let short = if acct.len() >= 8 {
+                        format!("{}...{}", &acct[..4], &acct[acct.len() - 4..])
+                    } else {
+                        acct.clone()
+                    };
+                    self.user_profile.display_name = format!("{label} ({short})");
+                    if self.user_profile.auth_provider == "guest" {
+                        self.user_profile.auth_provider = "stellar_wallet".into();
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -710,18 +726,24 @@ impl ControlPlaneState {
             .portfolios
             .get(&self.active_portfolio_id)
             .expect("active portfolio must exist");
-        let meridian_deposits = tracked_assets
-            .iter()
-            .map(|asset| {
-                let amt = active_slot.vault_deposits.get(asset).copied().unwrap_or(0);
-                AssetBalanceView {
-                    asset: asset.clone(),
-                    available: amt,
-                    reserved: 0,
-                    total: amt,
-                }
-            })
-            .collect();
+        let is_authenticated =
+            active_slot.account_id.is_some() || self.user_profile.auth_provider != "guest";
+        let meridian_deposits = if is_authenticated {
+            tracked_assets
+                .iter()
+                .map(|asset| {
+                    let amt = active_slot.vault_deposits.get(asset).copied().unwrap_or(0);
+                    AssetBalanceView {
+                        asset: asset.clone(),
+                        available: amt,
+                        reserved: 0,
+                        total: amt,
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let notification_settings = NotificationSettingsView {
             in_app_enabled: self.notification_settings.in_app_enabled,
@@ -750,7 +772,11 @@ impl ControlPlaneState {
             notify_on_trade: self.notification_settings.notify_on_trade,
             notify_on_kill_switch: self.notification_settings.notify_on_kill_switch,
         };
-        let unread_notifications = self.notifications.iter().filter(|n| !n.read).count();
+        let unread_notifications = if is_authenticated {
+            self.notifications.iter().filter(|n| !n.read).count()
+        } else {
+            0
+        };
 
         DashboardSnapshot {
             generated_at_unix,
@@ -759,20 +785,44 @@ impl ControlPlaneState {
             active_portfolio_id: self.active_portfolio_id.clone(),
             user_profile: self.user_profile.clone(),
             notification_settings,
-            notifications: self.notifications.iter().cloned().collect(),
+            notifications: if is_authenticated {
+                self.notifications.iter().cloned().collect()
+            } else {
+                Vec::new()
+            },
             unread_notifications,
-            portfolios,
+            portfolios: if is_authenticated {
+                portfolios
+            } else {
+                Vec::new()
+            },
             strategies: self.list_strategies(),
-            balances: self.list_balances(tracked_assets),
+            balances: if is_authenticated {
+                self.list_balances(tracked_assets)
+            } else {
+                Vec::new()
+            },
             meridian_deposits,
             portfolio_risk: self.portfolio_risk_summary(),
             trade_risk_policy: self.risk_policy.clone(),
             sources: self.sources.values().cloned().collect(),
-            active_reservations: self.active_capital_manager().active_reservations(),
+            active_reservations: if is_authenticated {
+                self.active_capital_manager().active_reservations()
+            } else {
+                Vec::new()
+            },
             recent_reports: self.recent_reports.iter().cloned().collect(),
-            recent_executions: self.recent_executions.iter().cloned().collect(),
+            recent_executions: if is_authenticated {
+                self.recent_executions.iter().cloned().collect()
+            } else {
+                Vec::new()
+            },
             recent_advisory: self.recent_advisory.iter().cloned().collect(),
-            strategy_pnl: self.compute_strategy_pnl(),
+            strategy_pnl: if is_authenticated {
+                self.compute_strategy_pnl()
+            } else {
+                Vec::new()
+            },
             market_pools: self.market_pools.clone(),
             price_history: self.price_history.iter().cloned().collect(),
             paper_pnl_total: self.paper_ledger.total_paper_pnl(),

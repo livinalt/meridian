@@ -1,4 +1,4 @@
-import { ChangeEvent, FormEvent, ReactNode, useEffect, useState } from 'react';
+import { ChangeEvent, FormEvent, ReactNode, useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   ArrowsLeftRight,
@@ -23,6 +23,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 import type { DashboardSnapshot } from './types';
+import { fetchStandaloneSnapshot, handleStandalonePost } from './standaloneHorizon';
 
 type Tab = 'overview' | 'opportunities' | 'strategies' | 'portfolio' | 'safety' | 'profile' | 'alerts';
 type Preset = 'conservative' | 'balanced' | 'aggressive';
@@ -140,6 +141,8 @@ const PRESETS: Record<
 
 export default function App() {
   const [data, setData] = useState<DashboardSnapshot | null>(null);
+  const [standaloneMode, setStandaloneMode] = useState(false);
+  const lastProfileJsonRef = useRef<string>('');
   const [tab, setTab] = useState<Tab>('overview');
   const [chartMode, setChartMode] = useState<'price' | 'scans'>('price');
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
@@ -222,32 +225,48 @@ export default function App() {
   const [notifyKill, setNotifyKill] = useState(true);
 
   async function fetchStatus() {
+    let snap: DashboardSnapshot | null = null;
     try {
       const res = await fetch(`${API_BASE}/api/status`);
-      if (!res.ok) return;
-      const snap: DashboardSnapshot = await res.json();
-      setData(snap);
-      if (snap.strategies.length > 0) {
-        setSelectedStrategyId((prev) => prev || snap.strategies[0].id);
+      if (res.ok) {
+        const contentType = res.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          snap = await res.json();
+          setStandaloneMode(false);
+        }
       }
-      if (snap.user_profile) {
-        setProfName((prev) => prev || snap.user_profile.display_name);
-        setProfEmail((prev) => prev || snap.user_profile.email);
-        setProfAuth((prev) => prev || snap.user_profile.auth_provider);
-        setProfNetwork((prev) => prev || snap.user_profile.default_network);
-      }
-      if (snap.notification_settings) {
-        setTgChatId((prev) => prev || snap.notification_settings.telegram_chat_id || '');
-        setWaNumber((prev) => prev || snap.notification_settings.whatsapp_number || '');
-        setEmailAddr((prev) => prev || snap.notification_settings.email_address || '');
-      }
-      setMaxTrade((prev) => prev || String(snap.trade_risk_policy.max_trade_notional));
-      setMinProfit((prev) => prev || String(snap.trade_risk_policy.min_expected_net_profit));
-      setMaxAge((prev) => prev || String(snap.trade_risk_policy.max_data_age_secs));
-      setMaxDailyLoss((prev) => prev || String(snap.trade_risk_policy.max_daily_loss));
     } catch {
-      // Backend starting up
+      // Backend not reachable (e.g. Vercel frontend-only deployment)
     }
+
+    if (!snap) {
+      snap = await fetchStandaloneSnapshot();
+      setStandaloneMode(true);
+    }
+
+    setData(snap);
+    if (snap.strategies.length > 0) {
+      setSelectedStrategyId((prev) => prev || snap.strategies[0].id);
+    }
+    if (snap.user_profile) {
+      const pj = JSON.stringify(snap.user_profile);
+      if (pj !== lastProfileJsonRef.current) {
+        lastProfileJsonRef.current = pj;
+        setProfName(snap.user_profile.display_name);
+        setProfEmail(snap.user_profile.email);
+        setProfAuth(snap.user_profile.auth_provider);
+        setProfNetwork(snap.user_profile.default_network);
+      }
+    }
+    if (snap.notification_settings) {
+      setTgChatId((prev) => prev || snap.notification_settings.telegram_chat_id || '');
+      setWaNumber((prev) => prev || snap.notification_settings.whatsapp_number || '');
+      setEmailAddr((prev) => prev || snap.notification_settings.email_address || '');
+    }
+    setMaxTrade((prev) => prev || String(snap.trade_risk_policy.max_trade_notional));
+    setMinProfit((prev) => prev || String(snap.trade_risk_policy.min_expected_net_profit));
+    setMaxAge((prev) => prev || String(snap.trade_risk_policy.max_data_age_secs));
+    setMaxDailyLoss((prev) => prev || String(snap.trade_risk_policy.max_daily_loss));
   }
 
   useEffect(() => {
@@ -257,16 +276,32 @@ export default function App() {
   }, []);
 
   async function postJson(path: string, body?: unknown) {
-    const res = await fetch(`${API_BASE}${path}`, {
-      method: 'POST',
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    const payload = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(payload.error || `Request failed (${res.status})`);
+    if (standaloneMode) {
+      return handleStandalonePost(path, body as Record<string, unknown> | undefined);
     }
-    return payload;
+    try {
+      const res = await fetch(`${API_BASE}${path}`, {
+        method: 'POST',
+        headers: body ? { 'Content-Type': 'application/json' } : undefined,
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        setStandaloneMode(true);
+        return handleStandalonePost(path, body as Record<string, unknown> | undefined);
+      }
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload.error || `Request failed (${res.status})`);
+      }
+      return payload;
+    } catch (err) {
+      if (err instanceof TypeError) {
+        setStandaloneMode(true);
+        return handleStandalonePost(path, body as Record<string, unknown> | undefined);
+      }
+      throw err;
+    }
   }
 
   async function handlePrivyStyleSignIn(method: 'email' | 'passkey') {
@@ -725,11 +760,8 @@ export default function App() {
         <div className="card">
           <div className="empty-state">
             <Pulse size={28} weight="bold" />
-            <strong>Backend Not Connected</strong>
-            <p>
-              Start the Meridian backend to stream live Stellar Testnet data:{' '}
-              <code>cargo run -p meridian-cli -- simulation --testnet --serve --bind 127.0.0.1:8090</code>
-            </p>
+            <strong>Connecting to Stellar Testnet...</strong>
+            <p>Loading live Horizon market pools and ledger state.</p>
           </div>
         </div>
       </div>
@@ -844,6 +876,11 @@ export default function App() {
           <span className="badge badge-ok" style={{ marginLeft: 4 }}>
             Testnet
           </span>
+          {standaloneMode && (
+            <span className="badge badge-muted" style={{ marginLeft: 4 }} title="Connected directly to Stellar Horizon Testnet">
+              Horizon Direct
+            </span>
+          )}
         </div>
 
         <nav className="nav-pills" aria-label="Primary Navigation">
