@@ -6,8 +6,6 @@ import {
   ChartLineDown,
   CheckCircle,
   CurrencyCircleDollar,
-  EnvelopeSimple,
-  Fingerprint,
   Gear,
   House,
   Lightning,
@@ -33,6 +31,15 @@ declare global {
     freighterApi?: {
       isConnected: () => Promise<{ isConnected: boolean } | boolean>;
       requestAccess: () => Promise<{ address?: string } | string>;
+      getAddress?: () => Promise<{ address?: string }>;
+    };
+    varialApi?: {
+      isConnected?: () => Promise<{ isConnected: boolean } | boolean>;
+      requestAccess: () => Promise<{ address?: string } | string>;
+      getAddress?: () => Promise<{ address?: string }>;
+    };
+    varial?: {
+      requestAccess?: () => Promise<{ address?: string } | string>;
       getAddress?: () => Promise<{ address?: string }>;
     };
     xBullSDK?: {
@@ -155,7 +162,6 @@ export default function App() {
   const [walletModalOpen, setWalletModalOpen] = useState(false);
 
   // Connect & Sign In Wallet Modal state
-  const [authEmail, setAuthEmail] = useState('');
   const [connectPublicKey, setConnectPublicKey] = useState('');
   const [connectLabel, setConnectLabel] = useState('My Testnet Wallet');
   const [showManualKey, setShowManualKey] = useState(false);
@@ -304,36 +310,6 @@ export default function App() {
     }
   }
 
-  async function handlePrivyStyleSignIn(method: 'email' | 'passkey') {
-    setWalletNotice(null);
-    if (method === 'email' && !authEmail.trim().includes('@')) {
-      setWalletNotice({ kind: 'error', text: 'Enter a valid email address to sign in.' });
-      return;
-    }
-    try {
-      const displayName =
-        method === 'email' ? authEmail.trim().split('@')[0] : 'Passkey Trader';
-      await postJson('/api/profile', {
-        display_name: displayName,
-        email: method === 'email' ? authEmail.trim() : profEmail || '',
-        auth_provider: 'privy_embedded',
-        default_network: profNetwork || 'stellar-testnet',
-        preferred_currency: 'XLM',
-      });
-      setProfAuth('privy_embedded');
-      setProfName(displayName);
-      if (method === 'email') setProfEmail(authEmail.trim());
-      setShowManualKey(true);
-      setWalletNotice({
-        kind: 'ok',
-        text: `Signed in via ${method === 'email' ? authEmail.trim() : 'Passkey'}. Link or fund a Stellar Testnet wallet below to start.`,
-      });
-      await fetchStatus();
-    } catch (err) {
-      setWalletNotice({ kind: 'error', text: (err as Error).message });
-    }
-  }
-
   async function handleConnectNamedWallet(wallet: 'freighter' | 'xbull' | 'albedo' | 'rabet') {
     setWalletNotice(null);
     try {
@@ -341,13 +317,18 @@ export default function App() {
       let label = 'Stellar Wallet';
 
       if (wallet === 'freighter') {
-        label = 'Freighter Wallet';
-        if (!window.freighterApi) {
+        label = 'Varial (Freighter)';
+        const api = window.varialApi || window.freighterApi;
+        if (api) {
+          const res = await api.requestAccess();
+          addr = typeof res === 'string' ? res : res?.address;
+        } else if (window.varial?.requestAccess) {
+          const res = await window.varial.requestAccess();
+          addr = typeof res === 'string' ? res : res?.address;
+        } else {
           setShowManualKey(true);
-          throw new Error('Freighter extension not detected. Install Freighter or enter your Stellar G... key below.');
+          throw new Error('Varial / Freighter extension not detected. Install Varial or enter your Stellar G... key below.');
         }
-        const res = await window.freighterApi.requestAccess();
-        addr = typeof res === 'string' ? res : res?.address;
       } else if (wallet === 'xbull') {
         label = 'xBull Wallet';
         if (!window.xBullSDK) {
@@ -2008,15 +1989,15 @@ export default function App() {
         </main>
       </div>
 
-      {/* Modal: Privy-Style Sign In & Stellar Compatible Wallets */}
+      {/* Modal: On-Chain Stellar Wallet Authentication */}
       {walletModalOpen && (
         <div className="modal-backdrop" onClick={() => setWalletModalOpen(false)}>
           <div className="modal-card" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
             <div className="card-head">
               <div>
-                <h2 className="card-title">Log in or sign up</h2>
+                <h2 className="card-title">Connect Stellar Wallet</h2>
                 <p className="tx-sub" style={{ margin: '4px 0 0' }}>
-                  Sign in with Email, Passkey, or any Stellar-compatible wallet
+                  On-chain authentication via Varial (Freighter), xBull, Albedo, Rabet, or Testnet G... key
                 </p>
               </div>
               <button className="arrow-badge" onClick={() => setWalletModalOpen(false)} aria-label="Close">
@@ -2074,38 +2055,6 @@ export default function App() {
               </div>
             )}
 
-            <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
-              <input
-                type="email"
-                value={authEmail}
-                onChange={(e) => setAuthEmail(e.target.value)}
-                placeholder="your@email.com"
-              />
-              <button
-                type="button"
-                className="btn btn-lime"
-                style={{ whiteSpace: 'nowrap' }}
-                onClick={() => handlePrivyStyleSignIn('email')}
-              >
-                <EnvelopeSimple size={15} weight="bold" />
-                Submit
-              </button>
-            </div>
-
-            <button
-              type="button"
-              className="wallet-option"
-              onClick={() => handlePrivyStyleSignIn('passkey')}
-            >
-              <span className="wallet-option-left">
-                <Fingerprint size={18} weight="bold" style={{ color: 'var(--lime)' }} />
-                Continue with Passkey
-              </span>
-              <span className="badge badge-muted">Fast</span>
-            </button>
-
-            <div className="auth-divider">OR</div>
-
             <div className="wallet-list">
               <button
                 type="button"
@@ -2114,10 +2063,13 @@ export default function App() {
               >
                 <span className="wallet-option-left">
                   <Wallet size={18} weight="bold" style={{ color: 'var(--lime)' }} />
-                  Freighter
+                  Varial (Freighter)
                 </span>
                 <span className="badge badge-ok">
-                  {typeof window !== 'undefined' && window.freighterApi ? 'Detected' : 'Extension'}
+                  {typeof window !== 'undefined' &&
+                  (window.varialApi || window.varial || window.freighterApi)
+                    ? 'Detected'
+                    : 'Extension'}
                 </span>
               </button>
 
