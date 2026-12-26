@@ -163,6 +163,7 @@ export default function App() {
   const [strategyModalOpen, setStrategyModalOpen] = useState(false);
   const [strategyModalTab, setStrategyModalTab] = useState<'form' | 'json'>('form');
   const [tradeModalOpen, setTradeModalOpen] = useState(false);
+  const [depositModalOpen, setDepositModalOpen] = useState(false);
   const [notifModalOpen, setNotifModalOpen] = useState(false);
   const [walletModalOpen, setWalletModalOpen] = useState(false);
 
@@ -983,10 +984,16 @@ export default function App() {
             <div className="chip-group">
               {tab === 'overview' && (
                 isOnChain ? (
-                  <button className="btn btn-lime" onClick={() => setTradeModalOpen(true)}>
-                    <ArrowsLeftRight size={15} weight="bold" />
-                    Start Trade
-                  </button>
+                  <>
+                    <button className="btn" onClick={() => setDepositModalOpen(true)}>
+                      <Plus size={15} weight="bold" />
+                      Deposit
+                    </button>
+                    <button className="btn btn-lime" onClick={() => setTradeModalOpen(true)}>
+                      <ArrowsLeftRight size={15} weight="bold" />
+                      Start Trade
+                    </button>
+                  </>
                 ) : (
                   <button className="btn btn-lime" onClick={() => setWalletModalOpen(true)}>
                     <Wallet size={15} weight="bold" />
@@ -1004,12 +1011,6 @@ export default function App() {
                 <button className="btn btn-lime" onClick={() => setStrategyModalOpen(true)}>
                   <Plus size={15} weight="bold" />
                   Advanced Custom Strategy
-                </button>
-              )}
-              {tab === 'portfolio' && (
-                <button className="btn btn-lime" onClick={() => setWalletModalOpen(true)}>
-                  <Plus size={15} weight="bold" />
-                  Connect Wallet
                 </button>
               )}
             </div>
@@ -2496,6 +2497,52 @@ export default function App() {
                   }}
                 >
                   + New Custom Strategy
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Deposit to Meridian */}
+      {depositModalOpen && (
+        <div className="modal-backdrop" onClick={() => setDepositModalOpen(false)}>
+          <div className="modal-card" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
+            <div className="card-head">
+              <h2 className="card-title">Deposit to Meridian</h2>
+              <button className="arrow-badge" onClick={() => setDepositModalOpen(false)} aria-label="Close">
+                <X size={16} weight="bold" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                await handleDepositToMeridian(e);
+                setDepositModalOpen(false);
+              }}
+            >
+              <div className="form-grid">
+                <label>
+                  Asset
+                  <select value={depositAsset} onChange={(e) => setDepositAsset(e.target.value)}>
+                    <option value="XLM">XLM</option>
+                    <option value="USDC">USDC</option>
+                  </select>
+                </label>
+                <label>
+                  Amount (base units)
+                  <input
+                    type="number"
+                    min="1"
+                    value={depositAmount}
+                    onChange={(e) => setDepositAmount(e.target.value)}
+                    required
+                  />
+                </label>
+              </div>
+              <div className="form-actions">
+                <button className="btn btn-lime" type="submit">
+                  <Plus size={15} weight="bold" />
+                  Confirm Deposit
                 </button>
               </div>
             </form>
