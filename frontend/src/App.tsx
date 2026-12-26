@@ -165,6 +165,7 @@ export default function App() {
   const [strategyModalTab, setStrategyModalTab] = useState<'form' | 'json'>('form');
   const [tradeModalOpen, setTradeModalOpen] = useState(false);
   const [depositModalOpen, setDepositModalOpen] = useState(false);
+  const [killSwitchModalOpen, setKillSwitchModalOpen] = useState(false);
   const [notifModalOpen, setNotifModalOpen] = useState(false);
   const [walletModalOpen, setWalletModalOpen] = useState(false);
 
@@ -1102,7 +1103,7 @@ export default function App() {
               <span>
                 <strong>Emergency Stop Active</strong> — All automated scanning and trade execution is halted.
               </span>
-              <button className="btn btn-safe btn-sm" onClick={handleKillSwitch}>
+              <button className="btn btn-safe btn-sm" onClick={() => setKillSwitchModalOpen(true)}>
                 <Power size={14} weight="bold" />
                 Resume Trading
               </button>
@@ -2019,7 +2020,7 @@ export default function App() {
                 <div className="form-actions">
                   <button
                     className={`btn ${data.kill_switch_active ? 'btn-safe' : 'btn-danger'}`}
-                    onClick={handleKillSwitch}
+                    onClick={() => setKillSwitchModalOpen(true)}
                   >
                     <Power size={15} weight="bold" />
                     {data.kill_switch_active ? 'Disarm Emergency Stop' : 'Activate Emergency Stop'}
@@ -2719,6 +2720,51 @@ export default function App() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation Modal: Emergency Stop */}
+      {killSwitchModalOpen && (
+        <div className="modal-backdrop" onClick={() => setKillSwitchModalOpen(false)}>
+          <div className="modal-card" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
+            <div className="card-head">
+              <h2 className="card-title">
+                {data.kill_switch_active ? 'Disarm Emergency Stop?' : 'Activate Emergency Stop?'}
+              </h2>
+              <button
+                className="arrow-badge"
+                onClick={() => setKillSwitchModalOpen(false)}
+                aria-label="Close"
+              >
+                <X size={16} weight="bold" />
+              </button>
+            </div>
+            <p className="tx-sub" style={{ marginTop: 0, lineHeight: 1.6 }}>
+              {data.kill_switch_active
+                ? 'Resuming will re-enable automated opportunity scanning and allow trade initiation under your configured Risk & Safety limits.'
+                : 'Activating the Emergency Stop will immediately halt all automated strategy scanning and block any new simulated or live trade executions until you disarm it.'}
+            </p>
+            <div className="form-actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setKillSwitchModalOpen(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className={`btn ${data.kill_switch_active ? 'btn-safe' : 'btn-danger'}`}
+                onClick={async () => {
+                  setKillSwitchModalOpen(false);
+                  await handleKillSwitch();
+                }}
+              >
+                <Power size={15} weight="bold" />
+                {data.kill_switch_active ? 'Yes, Resume Trading' : 'Yes, Halt All Trading'}
+              </button>
+            </div>
           </div>
         </div>
       )}
