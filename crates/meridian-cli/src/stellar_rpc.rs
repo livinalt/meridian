@@ -727,6 +727,7 @@ impl StellarExecutionAdapter for SorobanExecutionAdapter {
 }
 
 impl SorobanExecutionAdapter {
+    #[allow(dead_code)]
     pub fn poll_transaction_status(
         &self,
         tx_hash: &str,
@@ -753,6 +754,7 @@ impl SorobanExecutionAdapter {
     }
 }
 
+#[allow(dead_code)]
 pub fn parse_get_transaction_response(resp: &Value) -> Option<(u64, String)> {
     let status = resp["result"]["status"].as_str()?;
     if status == "SUCCESS" || status == "FAILED" {
@@ -763,6 +765,7 @@ pub fn parse_get_transaction_response(resp: &Value) -> Option<(u64, String)> {
     }
 }
 
+#[allow(dead_code)]
 pub fn parse_send_transaction_response(
     resp: &Value,
     fallback_tx_hash: &str,
