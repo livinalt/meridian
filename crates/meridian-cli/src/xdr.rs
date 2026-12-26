@@ -170,15 +170,6 @@ impl XdrEncoder {
         }
     }
 
-    pub fn write_var_opaque(&mut self, bytes: &[u8]) {
-        self.write_u32(bytes.len() as u32);
-        self.write_fixed_opaque(bytes);
-    }
-
-    pub fn write_string(&mut self, s: &str) {
-        self.write_var_opaque(s.as_bytes());
-    }
-
     /// Encodes `PublicKey` (`PUBLIC_KEY_TYPE_ED25519 = 0`).
     pub fn write_public_key_ed25519(&mut self, key: &[u8; 32]) {
         self.write_u32(0); // PUBLIC_KEY_TYPE_ED25519
