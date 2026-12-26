@@ -172,6 +172,11 @@ export default function App() {
   const [showManualKey, setShowManualKey] = useState(false);
   const [fundingBusy, setFundingBusy] = useState(false);
   const [walletNotice, setWalletNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [vaultContractId, setVaultContractId] = useState<string>(
+    () =>
+      import.meta.env.VITE_MERIDIAN_VAULT_CONTRACT_ID ||
+      (typeof window !== 'undefined' ? localStorage.getItem('meridian_vault_contract_id') || '' : '')
+  );
 
   // Advanced custom strategy form state
   const [stratId, setStratId] = useState('');
@@ -1627,6 +1632,44 @@ export default function App() {
 
           {tab === 'portfolio' && (
             <div className="page-stack">
+              <div className="card">
+                <div className="card-head">
+                  <div>
+                    <h2 className="card-title">Meridian Soroban Vault Contract</h2>
+                    <p className="tx-sub" style={{ margin: '4px 0 0' }}>
+                      Shared on-chain contract (<code>deposit</code>, <code>withdraw</code>, <code>set_risk_cap</code>, <code>record_trade</code>)
+                    </p>
+                  </div>
+                  {vaultContractId.startsWith('C') && vaultContractId.length >= 50 ? (
+                    <a
+                      className="badge badge-ok"
+                      href={`https://stellar.expert/explorer/testnet/contract/${vaultContractId}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Verify on Stellar Expert
+                    </a>
+                  ) : (
+                    <span className="badge badge-muted">Not Configured</span>
+                  )}
+                </div>
+                <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                  <input
+                    value={vaultContractId}
+                    onChange={(e) => {
+                      const val = e.target.value.trim();
+                      setVaultContractId(val);
+                      try {
+                        localStorage.setItem('meridian_vault_contract_id', val);
+                      } catch {
+                        // ignore storage errors
+                      }
+                    }}
+                    placeholder="Paste deployed Soroban Contract ID (C...)"
+                  />
+                </div>
+              </div>
+
               <div className="page-grid">
                 <div className="card">
                   <div className="card-head">
