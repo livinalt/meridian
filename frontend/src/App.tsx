@@ -179,6 +179,8 @@ export default function App() {
       (typeof window !== 'undefined' ? localStorage.getItem('meridian_vault_contract_id') || '' : '') ||
       'CAJRP2U5MIEAAKF4V64O5LPODAPGFJQYVZKXRL43Q533QLNTEQ65DNND'
   );
+  const [vaultBusy, setVaultBusy] = useState<'deposit' | 'withdraw' | null>(null);
+  const [txProgress, setTxProgress] = useState<{ title: string; detail: string } | null>(null);
 
   // Advanced custom strategy form state
   const [stratId, setStratId] = useState('');
@@ -607,13 +609,25 @@ export default function App() {
     }
   }
 
+  useEffect(() => {
+    if (!notice || notice.kind !== 'ok') return;
+    const t = setTimeout(() => setNotice(null), 7000);
+    return () => clearTimeout(t);
+  }, [notice]);
+
   async function handleDepositToMeridian(e: FormEvent) {
     e.preventDefault();
+    setVaultBusy('deposit');
+    setTxProgress({
+      title: 'Processing Vault Deposit',
+      detail: `Transferring ${Number(depositAmount).toLocaleString()} base units of ${depositAsset} into Meridian Vault...`,
+    });
     try {
       await postJson('/api/portfolios/deposit', {
         asset: depositAsset,
         amount: Number(depositAmount),
       });
+      setDepositModalOpen(false);
       setNotice({
         kind: 'ok',
         text: `Deposited ${Number(depositAmount).toLocaleString()} base units of ${depositAsset} into Meridian Vault.`,
@@ -621,15 +635,24 @@ export default function App() {
       await fetchStatus();
     } catch (err) {
       setNotice({ kind: 'error', text: (err as Error).message });
+    } finally {
+      setVaultBusy(null);
+      setTxProgress(null);
     }
   }
 
   async function handleWithdrawFromMeridian() {
+    setVaultBusy('withdraw');
+    setTxProgress({
+      title: 'Processing Vault Withdrawal',
+      detail: `Returning ${Number(depositAmount).toLocaleString()} base units of ${depositAsset} to your Stellar wallet...`,
+    });
     try {
       await postJson('/api/portfolios/withdraw', {
         asset: depositAsset,
         amount: Number(depositAmount),
       });
+      setDepositModalOpen(false);
       setNotice({
         kind: 'ok',
         text: `Withdrew ${Number(depositAmount).toLocaleString()} base units of ${depositAsset} back to your Stellar wallet.`,
@@ -637,6 +660,9 @@ export default function App() {
       await fetchStatus();
     } catch (err) {
       setNotice({ kind: 'error', text: (err as Error).message });
+    } finally {
+      setVaultBusy(null);
+      setTxProgress(null);
     }
   }
 
@@ -644,6 +670,12 @@ export default function App() {
     e.preventDefault();
     setTradeNotice(null);
     setTradeBusy(true);
+    setTxProgress({
+      title: tradeExecuteLive ? 'Submitting Live Stellar Transaction' : 'Simulating Trade Strategy',
+      detail: tradeExecuteLive
+        ? `Awaiting signature & submitting ${Number(commitAmount).toLocaleString()} ${commitAsset} to Stellar Testnet...`
+        : `Evaluating ${selectedStrategyId || 'strategy'} against live Stellar Testnet pools & risk checks...`,
+    });
     try {
       const rec = await postJson('/api/trades/initiate', {
         funding_source: fundingSource,
@@ -660,13 +692,14 @@ export default function App() {
         kind: 'ok',
         text: rec.tx_hash
           ? `Settled on Stellar Testnet! Tx Hash: ${rec.tx_hash}`
-          : `Trade simulated (${rec.candidate_id}). Monitoring live in Portfolio & Activity.`,
+          : `Trade simulated (${rec.candidate_id || 'ok'}). Monitoring live in Portfolio & Activity.`,
       });
       await fetchStatus();
     } catch (err) {
       setTradeNotice({ kind: 'error', text: (err as Error).message });
     } finally {
       setTradeBusy(false);
+      setTxProgress(null);
     }
   }
 
@@ -1046,7 +1079,16 @@ export default function App() {
 
           {notice && (
             <div className={`alert ${notice.kind === 'error' ? 'alert-error' : 'alert-ok'}`}>
-              {notice.text}
+              <span>{notice.text}</span>
+              <button
+                type="button"
+                className="alert-close"
+                onClick={() => setNotice(null)}
+                aria-label="Dismiss notification"
+                title="Dismiss"
+              >
+                <X size={15} weight="bold" />
+              </button>
             </div>
           )}
 
@@ -1755,17 +1797,18 @@ export default function App() {
                       </label>
                     </div>
                     <div className="form-actions">
-                      <button className="btn btn-lime" type="submit">
+                      <button className="btn btn-lime" type="submit" disabled={vaultBusy !== null}>
                         <Plus size={15} weight="bold" />
-                        Deposit to Meridian
+                        {vaultBusy === 'deposit' ? 'Depositing...' : 'Deposit to Meridian'}
                       </button>
                       <button
                         type="button"
                         className="btn"
+                        disabled={vaultBusy !== null}
                         onClick={handleWithdrawFromMeridian}
                       >
                         <ArrowsLeftRight size={15} weight="bold" />
-                        Withdraw to Wallet
+                        {vaultBusy === 'withdraw' ? 'Withdrawing...' : 'Withdraw to Wallet'}
                       </button>
                     </div>
                   </form>
@@ -2538,12 +2581,7 @@ export default function App() {
                 <X size={16} weight="bold" />
               </button>
             </div>
-            <form
-              onSubmit={async (e) => {
-                await handleDepositToMeridian(e);
-                setDepositModalOpen(false);
-              }}
-            >
+            <form onSubmit={handleDepositToMeridian}>
               <div className="form-grid">
                 <label>
                   Asset
@@ -2564,23 +2602,36 @@ export default function App() {
                 </label>
               </div>
               <div className="form-actions">
-                <button className="btn btn-lime" type="submit">
+                <button className="btn btn-lime" type="submit" disabled={vaultBusy !== null}>
                   <Plus size={15} weight="bold" />
-                  Deposit to Vault
+                  {vaultBusy === 'deposit' ? 'Depositing...' : 'Deposit to Vault'}
                 </button>
                 <button
                   type="button"
                   className="btn"
-                  onClick={async () => {
-                    await handleWithdrawFromMeridian();
-                    setDepositModalOpen(false);
-                  }}
+                  disabled={vaultBusy !== null}
+                  onClick={handleWithdrawFromMeridian}
                 >
                   <ArrowsLeftRight size={15} weight="bold" />
-                  Withdraw to Wallet
+                  {vaultBusy === 'withdraw' ? 'Withdrawing...' : 'Withdraw to Wallet'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Processing Transaction Loader Modal */}
+      {txProgress && (
+        <div className="modal-backdrop" style={{ zIndex: 1200 }}>
+          <div className="modal-card" style={{ maxWidth: 400, textAlign: 'center', padding: 28 }}>
+            <div className="spinner" aria-hidden="true" />
+            <h2 className="card-title" style={{ marginBottom: 8 }}>
+              {txProgress.title}
+            </h2>
+            <p className="tx-sub" style={{ margin: 0 }}>
+              {txProgress.detail}
+            </p>
           </div>
         </div>
       )}
