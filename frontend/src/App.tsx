@@ -157,6 +157,7 @@ export default function App() {
   const lastProfileJsonRef = useRef<string>('');
   const [tab, setTab] = useState<Tab>('overview');
   const [chartMode, setChartMode] = useState<'price' | 'scans'>('price');
+  const [selectedPoolId, setSelectedPoolId] = useState<string>('');
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
   // Modals
@@ -862,24 +863,55 @@ export default function App() {
     );
   const featuredOpportunity = liveOpportunities[0] || null;
 
-  const priceSlice = (data.price_history || []).slice(-10);
+  const pools = data.market_pools || [];
+  const selectedPool = pools.find((p) => p.pool_id === selectedPoolId) || pools[0] || null;
+  const matchingPriceSlice = (data.price_history || [])
+    .filter((p) => !selectedPool || p.pair === selectedPool.pair)
+    .slice(-10);
+  const priceSlice =
+    matchingPriceSlice.length > 0
+      ? matchingPriceSlice
+      : selectedPool
+      ? [
+          {
+            sequence: data.recent_reports[data.recent_reports.length - 1]?.sequence || 0,
+            observed_at_unix: data.generated_at_unix,
+            pair: selectedPool.pair,
+            venue: selectedPool.venue,
+            price: selectedPool.implied_price,
+          },
+        ]
+      : [];
   const reportSlice = data.recent_reports.slice(-10);
   const hasChartData =
     (chartMode === 'price' && priceSlice.length > 0) ||
     (chartMode === 'scans' && reportSlice.length > 0);
   const barPoints =
     chartMode === 'price'
-      ? priceSlice.map((p) => ({
-          label: String(p.sequence).slice(-4),
+      ? priceSlice.map((p, idx) => ({
+          label: p.sequence ? `#${String(p.sequence).slice(-4)}` : `T-${priceSlice.length - idx}`,
           val: p.price,
-          display: p.price.toFixed(4),
+          display: `${p.price.toFixed(4)} ${selectedPool?.asset_b || ''}`.trim(),
         }))
       : reportSlice.map((rep) => ({
-          label: String(rep.sequence).slice(-4),
+          label: `#${String(rep.sequence).slice(-4)}`,
           val: rep.approved.length + rep.strategies_evaluated.length,
-          display: String(rep.approved.length + rep.strategies_evaluated.length),
+          display: `${rep.approved.length + rep.strategies_evaluated.length} checks`,
         }));
   const maxBar = Math.max(0.0001, ...barPoints.map((p) => p.val));
+
+  function poolRiskTier(pool: (typeof pools)[number]): Preset {
+    if (pool.fee_bps <= 30 && pool.reserve_a >= 1_000_000_000) return 'conservative';
+    if (pool.fee_bps <= 50) return 'balanced';
+    return 'aggressive';
+  }
+
+  function openTradeForPool(pool: (typeof pools)[number]) {
+    setCommitAsset(pool.asset_a);
+    setCommitOutputAsset(pool.asset_b);
+    setTradeNotice(null);
+    setTradeModalOpen(true);
+  }
 
   const stratItems = data.strategy_pnl.length
     ? data.strategy_pnl.map((s) => ({
@@ -1175,11 +1207,18 @@ export default function App() {
               <div className="charts-grid">
                 <div className="card">
                   <div className="card-head">
-                    <h2 className="card-title">
-                      {chartMode === 'price'
-                        ? `Live Market Price Session (${priceSlice[0]?.pair || 'XLM/USDC'})`
-                        : 'Market Scan Activity'}
-                    </h2>
+                    <div>
+                      <h2 className="card-title">
+                        {chartMode === 'price'
+                          ? `Market Price — ${selectedPool?.pair || priceSlice[0]?.pair || 'XLM/USDC'}`
+                          : 'Ledger Scan Activity'}
+                      </h2>
+                      <p className="tx-sub" style={{ margin: '4px 0 0' }}>
+                        {chartMode === 'price' && selectedPool
+                          ? `1 ${selectedPool.asset_a} = ${selectedPool.implied_price.toFixed(4)} ${selectedPool.asset_b} · Pool Fee ${(selectedPool.fee_bps / 100).toFixed(2)}%`
+                          : 'Strategies & risk checks evaluated per Stellar ledger'}
+                      </p>
+                    </div>
                     <div className="chip-group">
                       <button
                         className={`chip ${chartMode === 'price' ? 'active' : ''}`}
@@ -1195,6 +1234,27 @@ export default function App() {
                       </button>
                     </div>
                   </div>
+                  {pools.length > 0 && chartMode === 'price' && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        gap: 8,
+                        flexWrap: 'wrap',
+                        marginBottom: 14,
+                      }}
+                    >
+                      {pools.slice(0, 6).map((pool) => (
+                        <button
+                          key={pool.pool_id}
+                          type="button"
+                          className={`chip ${selectedPool?.pool_id === pool.pool_id ? 'active' : ''}`}
+                          onClick={() => setSelectedPoolId(pool.pool_id)}
+                        >
+                          {pool.pair}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {!hasChartData ? (
                     <div className="empty-state">
                       <TrendUp size={24} weight="bold" />
@@ -1202,99 +1262,141 @@ export default function App() {
                       <p>Waiting for live Stellar Testnet Horizon pool or order book updates.</p>
                     </div>
                   ) : (
-                    <div className="bar-chart">
-                      {barPoints.map((pt, i) => {
-                        const heightPct = Math.max(10, Math.round((pt.val / maxBar) * 100));
-                        return (
-                          <div key={`${pt.label}-${i}`} className="bar-col">
-                            <div
-                              className="bar-fill"
-                              style={{ height: `${heightPct}%` }}
-                              title={`Ledger ${pt.label}: ${pt.display}`}
-                            />
-                            <span className="bar-label">{pt.label}</span>
-                          </div>
-                        );
-                      })}
-                    </div>
+                    <>
+                      <div className="bar-chart">
+                        {barPoints.map((pt, i) => {
+                          const heightPct = Math.max(12, Math.round((pt.val / maxBar) * 100));
+                          return (
+                            <div key={`${pt.label}-${i}`} className="bar-col">
+                              <span
+                                style={{
+                                  fontSize: 10,
+                                  color: 'var(--muted)',
+                                  marginBottom: 4,
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {pt.val.toFixed(chartMode === 'price' ? 2 : 0)}
+                              </span>
+                              <div
+                                className="bar-fill"
+                                style={{ height: `${heightPct}%` }}
+                                title={`${pt.label}: ${pt.display}`}
+                              />
+                              <span className="bar-label">{pt.label}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div
+                        className="tx-sub"
+                        style={{
+                          marginTop: 8,
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                        }}
+                      >
+                        <span>X-Axis: Stellar Ledger (#)</span>
+                        <span>
+                          Y-Axis:{' '}
+                          {chartMode === 'price'
+                            ? `Rate (${selectedPool?.asset_b || 'Quote'} per ${selectedPool?.asset_a || 'Base'})`
+                            : 'Checks per Ledger'}
+                        </span>
+                      </div>
+                    </>
                   )}
                 </div>
 
                 <div className="card">
                   <div className="card-head">
-                    <h2 className="card-title">Featured Market Opportunity</h2>
-                    <span className={`badge ${featuredOpportunity ? 'badge-ok' : 'badge-muted'}`}>
-                      {featuredOpportunity ? 'Live Scan' : 'Scanning'}
+                    <div>
+                      <h2 className="card-title">Available Stellar Pools &amp; Opportunities</h2>
+                      <p className="tx-sub" style={{ margin: '4px 0 0' }}>
+                        Risk profile: <strong>{PRESETS[activePreset].label}</strong> · Click any pool to trade
+                      </p>
+                    </div>
+                    <span className="badge badge-ok">
+                      {pools.length} Live {pools.length === 1 ? 'Pool' : 'Pools'}
                     </span>
                   </div>
-                  {featuredOpportunity ? (
-                    <div className="tx-list">
-                      <div className="tx-item">
-                        <span className="muted">Trading Pair</span>
+
+                  {featuredOpportunity && (
+                    <div
+                      className="tx-item"
+                      style={{
+                        marginBottom: 12,
+                        padding: '12px 14px',
+                        background: 'rgba(164, 244, 61, 0.08)',
+                        borderRadius: 12,
+                      }}
+                    >
+                      <div>
                         <strong>
-                          {featuredOpportunity.candidate.input_asset} /{' '}
+                          Arbitrage Spread: {featuredOpportunity.candidate.input_asset} /{' '}
                           {featuredOpportunity.candidate.output_asset}
                         </strong>
-                      </div>
-                      <div className="tx-item">
-                        <span className="muted">Estimated Net Profit</span>
-                        <strong style={{ color: 'var(--ok)' }}>
-                          +{formatUnitValue(
+                        <div className="tx-sub">
+                          Est. Net +{formatUnitValue(
                             featuredOpportunity.expected_net_profit,
                             featuredOpportunity.candidate.input_asset,
                             isOnChain
                           )}
-                        </strong>
+                        </div>
                       </div>
-                      <div className="tx-item">
-                        <span className="muted">Estimated Network Fees</span>
-                        <span>
-                          {formatUnitValue(
-                            featuredOpportunity.candidate.estimated_costs,
-                            featuredOpportunity.candidate.input_asset,
-                            isOnChain
-                          )}
-                        </span>
-                      </div>
-                      <div className="tx-item">
-                        <span className="muted">AI Assessment</span>
-                        <span className="wrap-cell" style={{ textAlign: 'right' }}>
-                          {featuredOpportunity.advisory
-                            ? plainAiInsight(
-                                featuredOpportunity.advisory.advisory_score,
-                                featuredOpportunity.advisory.anomaly_detected
-                              )
-                            : 'Passed all deterministic safety checks.'}
-                        </span>
-                      </div>
-                      <div style={{ marginTop: 8, display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-                        <button
-                          className="btn btn-lime"
-                          onClick={() => handleSimulateOpportunity(featuredOpportunity.candidate.id)}
-                        >
-                          Simulate Trade
-                        </button>
-                        <button className="btn" onClick={() => setTab('opportunities')}>
-                          See All Opportunities
-                        </button>
-                      </div>
+                      <button
+                        className="btn btn-lime btn-sm"
+                        onClick={() => handleSimulateOpportunity(featuredOpportunity.candidate.id)}
+                      >
+                        Simulate Spread
+                      </button>
                     </div>
-                  ) : (
+                  )}
+
+                  {pools.length === 0 ? (
                     <div className="empty-state">
                       <Sparkle size={24} weight="bold" />
-                      <strong>No Profitable Spread Found Yet</strong>
-                      <p>
-                        Scanning Stellar Testnet pools. No spread currently beats your{' '}
-                        <strong>{PRESETS[activePreset].label}</strong> fee &amp; safety threshold.
-                      </p>
-                      <div style={{ marginTop: 8, display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-                        <button className="btn btn-lime btn-sm" onClick={() => setTradeModalOpen(true)}>
-                          Start Manual Trade
-                        </button>
-                        <button className="btn btn-sm" onClick={() => setTab('strategies')}>
-                          Adjust Preference
-                        </button>
-                      </div>
+                      <strong>Connecting to Stellar Pools...</strong>
+                      <p>Fetching live SDEX liquidity pools from Stellar Horizon Testnet.</p>
+                    </div>
+                  ) : (
+                    <div className="tx-list">
+                      {pools.slice(0, 6).map((pool) => {
+                        const tier = poolRiskTier(pool);
+                        const aligned = tier === activePreset;
+                        return (
+                          <div
+                            key={pool.pool_id}
+                            className="tx-item"
+                            style={{ cursor: 'pointer' }}
+                            onClick={() => setSelectedPoolId(pool.pool_id)}
+                          >
+                            <div>
+                              <div className="tx-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                <span>{pool.pair}</span>
+                                <span className={`badge ${aligned ? 'badge-ok' : 'badge-muted'}`}>
+                                  {PRESETS[tier].label}
+                                  {aligned ? ' · Match' : ''}
+                                </span>
+                              </div>
+                              <div className="tx-sub">
+                                1 {pool.asset_a} = {pool.implied_price.toFixed(4)} {pool.asset_b} · Fee{' '}
+                                {(pool.fee_bps / 100).toFixed(2)}%
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              className="btn btn-lime btn-sm"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openTradeForPool(pool);
+                              }}
+                            >
+                              Trade
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
