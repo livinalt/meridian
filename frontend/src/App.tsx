@@ -6,6 +6,8 @@ import {
   ChartLineDown,
   CheckCircle,
   CurrencyCircleDollar,
+  EnvelopeSimple,
+  Fingerprint,
   Gear,
   House,
   Lightning,
@@ -31,6 +33,15 @@ declare global {
       isConnected: () => Promise<{ isConnected: boolean } | boolean>;
       requestAccess: () => Promise<{ address?: string } | string>;
       getAddress?: () => Promise<{ address?: string }>;
+    };
+    xBullSDK?: {
+      connect: () => Promise<{ publicKey?: string }>;
+    };
+    rabet?: {
+      connect: () => Promise<{ publicKey?: string }>;
+    };
+    albedo?: {
+      publicKey: (opts?: Record<string, unknown>) => Promise<{ pubkey?: string }>;
     };
   }
 }
@@ -141,9 +152,12 @@ export default function App() {
   const [walletModalOpen, setWalletModalOpen] = useState(false);
 
   // Connect & Sign In Wallet Modal state
+  const [authEmail, setAuthEmail] = useState('');
   const [connectPublicKey, setConnectPublicKey] = useState('');
   const [connectLabel, setConnectLabel] = useState('My Testnet Wallet');
+  const [showManualKey, setShowManualKey] = useState(false);
   const [fundingBusy, setFundingBusy] = useState(false);
+  const [walletNotice, setWalletNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
   // Advanced custom strategy form state
   const [stratId, setStratId] = useState('');
@@ -261,35 +275,98 @@ export default function App() {
     return payload;
   }
 
-  async function handleConnectFreighter() {
+  async function handlePrivyStyleSignIn(method: 'email' | 'passkey') {
+    setWalletNotice(null);
+    if (method === 'email' && !authEmail.trim().includes('@')) {
+      setWalletNotice({ kind: 'error', text: 'Enter a valid email address to sign in.' });
+      return;
+    }
     try {
-      if (!window.freighterApi) {
-        throw new Error(
-          'Freighter extension not detected in this browser. Paste your Stellar Testnet G... key below instead.'
-        );
+      const displayName =
+        method === 'email' ? authEmail.trim().split('@')[0] : 'Passkey Trader';
+      await postJson('/api/profile', {
+        display_name: displayName,
+        email: method === 'email' ? authEmail.trim() : profEmail || '',
+        auth_provider: 'privy_embedded',
+        default_network: profNetwork || 'stellar-testnet',
+        preferred_currency: 'XLM',
+      });
+      setProfAuth('privy_embedded');
+      setProfName(displayName);
+      if (method === 'email') setProfEmail(authEmail.trim());
+      setShowManualKey(true);
+      setWalletNotice({
+        kind: 'ok',
+        text: `Signed in via ${method === 'email' ? authEmail.trim() : 'Passkey'}. Link or fund a Stellar Testnet wallet below to start.`,
+      });
+      await fetchStatus();
+    } catch (err) {
+      setWalletNotice({ kind: 'error', text: (err as Error).message });
+    }
+  }
+
+  async function handleConnectNamedWallet(wallet: 'freighter' | 'xbull' | 'albedo' | 'rabet') {
+    setWalletNotice(null);
+    try {
+      let addr: string | undefined;
+      let label = 'Stellar Wallet';
+
+      if (wallet === 'freighter') {
+        label = 'Freighter Wallet';
+        if (!window.freighterApi) {
+          setShowManualKey(true);
+          throw new Error('Freighter extension not detected. Install Freighter or enter your Stellar G... key below.');
+        }
+        const res = await window.freighterApi.requestAccess();
+        addr = typeof res === 'string' ? res : res?.address;
+      } else if (wallet === 'xbull') {
+        label = 'xBull Wallet';
+        if (!window.xBullSDK) {
+          setShowManualKey(true);
+          throw new Error('xBull extension not detected. Install xBull or enter your Stellar G... key below.');
+        }
+        const res = await window.xBullSDK.connect();
+        addr = res?.publicKey;
+      } else if (wallet === 'albedo') {
+        label = 'Albedo Wallet';
+        if (!window.albedo) {
+          setShowManualKey(true);
+          throw new Error('Albedo signer not loaded. Enter your Stellar G... key below to connect directly.');
+        }
+        const res = await window.albedo.publicKey({});
+        addr = res?.pubkey;
+      } else if (wallet === 'rabet') {
+        label = 'Rabet Wallet';
+        if (!window.rabet) {
+          setShowManualKey(true);
+          throw new Error('Rabet extension not detected. Install Rabet or enter your Stellar G... key below.');
+        }
+        const res = await window.rabet.connect();
+        addr = res?.publicKey;
       }
-      const res = await window.freighterApi.requestAccess();
-      const addr = typeof res === 'string' ? res : res?.address;
+
       if (!addr) {
-        throw new Error('Could not read public key from Freighter.');
+        throw new Error(`Could not read public key from ${label}.`);
       }
+
       await postJson('/api/portfolios', {
-        id: `freighter-${addr.slice(-6).toLowerCase()}`,
-        label: 'Freighter Wallet',
+        id: `${wallet}-${addr.slice(-6).toLowerCase()}`,
+        label,
         account_id: addr,
       });
       setWalletModalOpen(false);
-      setNotice({ kind: 'ok', text: `Signed in with Freighter (${addr.slice(0, 6)}...${addr.slice(-4)}).` });
+      setNotice({ kind: 'ok', text: `Signed in with ${label} (${addr.slice(0, 6)}...${addr.slice(-4)}).` });
       await fetchStatus();
     } catch (err) {
-      setNotice({ kind: 'error', text: (err as Error).message });
+      setWalletNotice({ kind: 'error', text: (err as Error).message });
     }
   }
 
   async function handleFundAndConnectTestnet(fundFirst: boolean) {
+    setWalletNotice(null);
     const key = connectPublicKey.trim();
     if (!key.startsWith('G') || key.length < 50) {
-      setNotice({ kind: 'error', text: 'Enter a valid Stellar public key starting with G...' });
+      setWalletNotice({ kind: 'error', text: 'Enter a valid Stellar public key starting with G...' });
       return;
     }
     try {
@@ -312,7 +389,7 @@ export default function App() {
       });
       await fetchStatus();
     } catch (err) {
-      setNotice({ kind: 'error', text: (err as Error).message });
+      setWalletNotice({ kind: 'error', text: (err as Error).message });
     } finally {
       setFundingBusy(false);
     }
@@ -795,11 +872,12 @@ export default function App() {
           </button>
 
           <button
-            className={`btn ${data.kill_switch_active ? 'btn-safe' : 'btn-danger'}`}
-            onClick={handleKillSwitch}
+            className={`btn btn-sm ${data.kill_switch_active ? 'btn-danger' : ''}`}
+            onClick={() => setTab('safety')}
+            title="View Risk & Safety / Emergency Stop"
           >
-            <Power size={15} weight="bold" />
-            {data.kill_switch_active ? 'Resume Trading' : 'Emergency Stop'}
+            <span className={`live-dot ${data.kill_switch_active ? 'halted' : ''}`} />
+            {data.kill_switch_active ? 'Halted' : 'Active'}
           </button>
         </div>
       </header>
@@ -830,16 +908,51 @@ export default function App() {
               </p>
             </div>
             <div className="chip-group">
-              <button className="btn btn-lime" onClick={() => setTradeModalOpen(true)}>
-                <ArrowsLeftRight size={15} weight="bold" />
-                Start Trade
-              </button>
-              <button className="btn" onClick={() => setWalletModalOpen(true)}>
-                <Plus size={15} weight="bold" />
-                Connect Wallet
-              </button>
+              {tab === 'overview' && (
+                isOnChain ? (
+                  <button className="btn btn-lime" onClick={() => setTradeModalOpen(true)}>
+                    <ArrowsLeftRight size={15} weight="bold" />
+                    Start Trade
+                  </button>
+                ) : (
+                  <button className="btn btn-lime" onClick={() => setWalletModalOpen(true)}>
+                    <Wallet size={15} weight="bold" />
+                    Connect Wallet
+                  </button>
+                )
+              )}
+              {tab === 'opportunities' && (
+                <button className="btn btn-lime" onClick={() => setTradeModalOpen(true)}>
+                  <ArrowsLeftRight size={15} weight="bold" />
+                  Start Trade
+                </button>
+              )}
+              {tab === 'strategies' && (
+                <button className="btn btn-lime" onClick={() => setStrategyModalOpen(true)}>
+                  <Plus size={15} weight="bold" />
+                  Advanced Custom Strategy
+                </button>
+              )}
+              {tab === 'portfolio' && (
+                <button className="btn btn-lime" onClick={() => setWalletModalOpen(true)}>
+                  <Plus size={15} weight="bold" />
+                  Connect Wallet
+                </button>
+              )}
             </div>
           </div>
+
+          {data.kill_switch_active && (
+            <div className="halted-banner">
+              <span>
+                <strong>Emergency Stop Active</strong> — All automated scanning and trade execution is halted.
+              </span>
+              <button className="btn btn-safe btn-sm" onClick={handleKillSwitch}>
+                <Power size={14} weight="bold" />
+                Resume Trading
+              </button>
+            </div>
+          )}
 
           {notice && (
             <div className={`alert ${notice.kind === 'error' ? 'alert-error' : 'alert-ok'}`}>
@@ -849,6 +962,20 @@ export default function App() {
 
           {tab === 'overview' && (
             <>
+              {(data.market_pools || []).length > 0 && (
+                <div className="ticker-wrap" aria-label="Live Market Ticker">
+                  <div className="ticker-track">
+                    {[...data.market_pools, ...data.market_pools].map((pool, i) => (
+                      <span key={`${pool.pool_id}-${i}`} className="ticker-item">
+                        <span className="live-dot" />
+                        <strong>{pool.pair}</strong>
+                        <span className="muted">{pool.venue}</span>
+                        <span style={{ color: 'var(--lime)' }}>{pool.implied_price.toFixed(6)}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div className="kpi-grid">
                 <div className="card kpi-card">
                   <div className="kpi-top">
@@ -1382,13 +1509,6 @@ export default function App() {
               <div className="card">
                 <div className="card-head">
                   <h2 className="card-title">Active Strategies</h2>
-                  <button
-                    className="btn btn-lime btn-sm"
-                    onClick={() => setStrategyModalOpen(true)}
-                  >
-                    <Plus size={14} weight="bold" />
-                    Advanced Custom Strategy
-                  </button>
                 </div>
                 {data.strategies.length === 0 ? (
                   <div className="empty-state">
@@ -1443,20 +1563,16 @@ export default function App() {
               <div className="page-grid">
                 <div className="card">
                   <div className="card-head">
-                    <h2 className="card-title">Connected Stellar Wallets &amp; Meridian Deposits</h2>
-                    <button className="btn btn-lime btn-sm" onClick={() => setWalletModalOpen(true)}>
-                      <Plus size={14} weight="bold" />
-                      Connect &amp; Sign In
-                    </button>
+                    <h2 className="card-title">Connected Stellar Wallets</h2>
                   </div>
                   {data.portfolios.length === 0 ? (
                     <div className="empty-state">
                       <Wallet size={26} weight="bold" />
                       <strong>No Wallets Connected</strong>
-                      <p>Connect your Freighter or Stellar Testnet wallet to sync live balances.</p>
+                      <p>Use &ldquo;Connect Wallet&rdquo; at the top right to link Freighter or a Testnet wallet.</p>
                     </div>
                   ) : (
-                    <div className="mini-accounts" style={{ marginBottom: 24 }}>
+                    <div className="mini-accounts">
                       {data.portfolios.map((p) => {
                         const onChain = Boolean(p.account_id);
                         const xlm = p.balances.find((b) => b.asset === 'XLM')?.available ?? 0;
@@ -1485,10 +1601,12 @@ export default function App() {
                       })}
                     </div>
                   )}
+                </div>
 
-                  <h3 className="card-title" style={{ fontSize: 14, marginBottom: 12 }}>
-                    Deposit into Meridian Vault
-                  </h3>
+                <div className="card">
+                  <div className="card-head">
+                    <h2 className="card-title">Deposit into Meridian Vault</h2>
+                  </div>
                   <form onSubmit={handleDepositToMeridian}>
                     <div className="form-grid">
                       <label>
@@ -1512,42 +1630,6 @@ export default function App() {
                       <button className="btn btn-lime" type="submit">
                         <Plus size={15} weight="bold" />
                         Deposit to Meridian
-                      </button>
-                    </div>
-                  </form>
-                </div>
-
-                <div className="card">
-                  <div className="card-head">
-                    <h2 className="card-title">Add Manual / Simulated Wallet</h2>
-                  </div>
-                  <form onSubmit={handleCreatePortfolio}>
-                    <div className="form-grid">
-                      <label>
-                        Wallet ID
-                        <input value={portId} onChange={(e) => setPortId(e.target.value)} placeholder="my-testnet-wallet" required />
-                      </label>
-                      <label>
-                        Wallet Label
-                        <input value={portLabel} onChange={(e) => setPortLabel(e.target.value)} placeholder="My Testnet Wallet" required />
-                      </label>
-                      <label style={{ gridColumn: '1 / -1' }}>
-                        Stellar Public Key (G... syncs live Horizon balances)
-                        <input value={portAccount} onChange={(e) => setPortAccount(e.target.value)} placeholder="G..." />
-                      </label>
-                      <label>
-                        Simulated XLM (if no G... key)
-                        <input type="number" value={initXlm} onChange={(e) => setInitXlm(e.target.value)} />
-                      </label>
-                      <label>
-                        Simulated USDC (if no G... key)
-                        <input type="number" value={initUsdc} onChange={(e) => setInitUsdc(e.target.value)} />
-                      </label>
-                    </div>
-                    <div className="form-actions">
-                      <button className="btn btn-lime" type="submit">
-                        <Plus size={15} weight="bold" />
-                        Add &amp; Sync Wallet
                       </button>
                     </div>
                   </form>
@@ -1666,10 +1748,10 @@ export default function App() {
             </div>
           )}
 
-          {/* Separate Page: User Profile */}
+          {/* Separate Page: User Profile + Linked Stellar Account */}
           {tab === 'profile' && (
-            <div className="page-stack">
-              <div className="card" style={{ maxWidth: 720 }}>
+            <div className="page-grid">
+              <div className="card">
                 <div className="card-head">
                   <h2 className="card-title">User Profile &amp; Sign-In Method</h2>
                   <span className="badge badge-ok">{profAuth}</span>
@@ -1685,10 +1767,10 @@ export default function App() {
                       <input type="email" value={profEmail} onChange={(e) => setProfEmail(e.target.value)} placeholder="you@example.com" />
                     </label>
                     <label>
-                      Wallet / Auth Method
+                      Primary Sign-In Method
                       <select value={profAuth} onChange={(e) => setProfAuth(e.target.value)}>
-                        <option value="stellar_wallet">Direct Stellar Wallet (G... / Freighter)</option>
-                        <option value="privy_embedded">Privy Embedded Wallet (Optional)</option>
+                        <option value="stellar_wallet">Direct Stellar Wallet (Web3)</option>
+                        <option value="privy_embedded">Privy (Email / Passkey + Linked Wallet)</option>
                         <option value="passkey_local">Local Keystore</option>
                       </select>
                     </label>
@@ -1707,10 +1789,57 @@ export default function App() {
                     </button>
                     <button type="button" className="btn" onClick={() => setTab('alerts')}>
                       <Gear size={15} weight="bold" />
-                      Go to Alert Settings
+                      Alert Settings
                     </button>
                   </div>
                 </form>
+              </div>
+
+              <div className="card">
+                <div className="card-head">
+                  <h2 className="card-title">Linked Stellar Account</h2>
+                  <span className={`badge ${isOnChain ? 'badge-ok' : 'badge-muted'}`}>
+                    {isOnChain ? 'Linked' : 'Not Linked'}
+                  </span>
+                </div>
+                {isOnChain && activePortfolio?.account_id ? (
+                  <div className="tx-list">
+                    <div className="tx-item">
+                      <span className="muted">Active Wallet</span>
+                      <strong>{activePortfolio.label}</strong>
+                    </div>
+                    <div className="tx-item">
+                      <span className="muted">Stellar Public Key</span>
+                      <span className="tabular">{activePortfolio.account_id}</span>
+                    </div>
+                    <div className="tx-item">
+                      <span className="muted">XLM Balance</span>
+                      <strong>{formatAmount(xlmBalance, true)} XLM</strong>
+                    </div>
+                    <div className="form-actions">
+                      <button type="button" className="btn" onClick={() => setWalletModalOpen(true)}>
+                        <Wallet size={15} weight="bold" />
+                        Switch or Link Another Wallet
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="empty-state">
+                    <Wallet size={26} weight="bold" />
+                    <strong>No Stellar Account Linked Yet</strong>
+                    <p>
+                      Signed in with Email or Passkey? Link a Freighter, xBull, Albedo, or Testnet{' '}
+                      <code>G...</code> account so Meridian can sync balances and simulate trades.
+                    </p>
+                    <button
+                      type="button"
+                      className="btn btn-lime btn-sm"
+                      onClick={() => setWalletModalOpen(true)}
+                    >
+                      Link Stellar Wallet
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1807,61 +1936,172 @@ export default function App() {
         </main>
       </div>
 
-      {/* Modal: Connect & Sign In with Stellar Wallet */}
+      {/* Modal: Privy-Style Sign In & Stellar Compatible Wallets */}
       {walletModalOpen && (
         <div className="modal-backdrop" onClick={() => setWalletModalOpen(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-card" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
             <div className="card-head">
-              <h2 className="card-title">Connect &amp; Sign In with Stellar Wallet</h2>
+              <div>
+                <h2 className="card-title">Log in or sign up</h2>
+                <p className="tx-sub" style={{ margin: '4px 0 0' }}>
+                  Sign in with Email, Passkey, or any Stellar-compatible wallet
+                </p>
+              </div>
               <button className="arrow-badge" onClick={() => setWalletModalOpen(false)} aria-label="Close">
                 <X size={16} weight="bold" />
               </button>
             </div>
 
-            <div style={{ marginBottom: 20 }}>
-              <button type="button" className="btn btn-lime" style={{ width: '100%' }} onClick={handleConnectFreighter}>
-                <Wallet size={16} weight="bold" />
-                Sign In with Freighter Extension
-              </button>
-            </div>
+            {walletNotice && (
+              <div
+                className={`alert ${walletNotice.kind === 'error' ? 'alert-error' : 'alert-ok'}`}
+                style={{ marginBottom: 16 }}
+              >
+                {walletNotice.text}
+              </div>
+            )}
 
-            <div className="form-grid">
-              <label style={{ gridColumn: '1 / -1' }}>
-                Or Enter Stellar Testnet Public Key (G...)
-                <input
-                  value={connectPublicKey}
-                  onChange={(e) => setConnectPublicKey(e.target.value)}
-                  placeholder="G..."
-                />
-              </label>
-              <label style={{ gridColumn: '1 / -1' }}>
-                Wallet Label
-                <input
-                  value={connectLabel}
-                  onChange={(e) => setConnectLabel(e.target.value)}
-                  placeholder="My Testnet Wallet"
-                />
-              </label>
-            </div>
-
-            <div className="form-actions">
+            <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
+              <input
+                type="email"
+                value={authEmail}
+                onChange={(e) => setAuthEmail(e.target.value)}
+                placeholder="your@email.com"
+              />
               <button
                 type="button"
                 className="btn btn-lime"
-                disabled={fundingBusy}
-                onClick={() => handleFundAndConnectTestnet(false)}
+                style={{ whiteSpace: 'nowrap' }}
+                onClick={() => handlePrivyStyleSignIn('email')}
               >
-                Connect &amp; Sync Balances
-              </button>
-              <button
-                type="button"
-                className="btn"
-                disabled={fundingBusy}
-                onClick={() => handleFundAndConnectTestnet(true)}
-              >
-                {fundingBusy ? 'Funding via Friendbot...' : 'Fund with Friendbot & Connect'}
+                <EnvelopeSimple size={15} weight="bold" />
+                Submit
               </button>
             </div>
+
+            <button
+              type="button"
+              className="wallet-option"
+              onClick={() => handlePrivyStyleSignIn('passkey')}
+            >
+              <span className="wallet-option-left">
+                <Fingerprint size={18} weight="bold" style={{ color: 'var(--lime)' }} />
+                Continue with Passkey
+              </span>
+              <span className="badge badge-muted">Fast</span>
+            </button>
+
+            <div className="auth-divider">OR</div>
+
+            <div className="wallet-list">
+              <button
+                type="button"
+                className="wallet-option"
+                onClick={() => handleConnectNamedWallet('freighter')}
+              >
+                <span className="wallet-option-left">
+                  <Wallet size={18} weight="bold" style={{ color: 'var(--lime)' }} />
+                  Freighter
+                </span>
+                <span className="badge badge-ok">
+                  {typeof window !== 'undefined' && window.freighterApi ? 'Detected' : 'Extension'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="wallet-option"
+                onClick={() => handleConnectNamedWallet('xbull')}
+              >
+                <span className="wallet-option-left">
+                  <Wallet size={18} weight="bold" />
+                  xBull Wallet
+                </span>
+                <span className="badge badge-muted">
+                  {typeof window !== 'undefined' && window.xBullSDK ? 'Detected' : 'Stellar'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="wallet-option"
+                onClick={() => handleConnectNamedWallet('albedo')}
+              >
+                <span className="wallet-option-left">
+                  <Wallet size={18} weight="bold" />
+                  Albedo
+                </span>
+                <span className="badge badge-muted">Web Signer</span>
+              </button>
+
+              <button
+                type="button"
+                className="wallet-option"
+                onClick={() => handleConnectNamedWallet('rabet')}
+              >
+                <span className="wallet-option-left">
+                  <Wallet size={18} weight="bold" />
+                  Rabet
+                </span>
+                <span className="badge badge-muted">
+                  {typeof window !== 'undefined' && window.rabet ? 'Detected' : 'Extension'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="wallet-option"
+                onClick={() => setShowManualKey((v) => !v)}
+              >
+                <span className="wallet-option-left">
+                  <Plus size={18} weight="bold" style={{ color: 'var(--lime)' }} />
+                  Lobstr / Public Key (G...) &amp; Friendbot
+                </span>
+                <span className="badge badge-muted">{showManualKey ? 'Hide' : 'Testnet'}</span>
+              </button>
+            </div>
+
+            {showManualKey && (
+              <div style={{ marginTop: 16 }}>
+                <div className="form-grid">
+                  <label style={{ gridColumn: '1 / -1' }}>
+                    Stellar Testnet Public Key (G...)
+                    <input
+                      value={connectPublicKey}
+                      onChange={(e) => setConnectPublicKey(e.target.value)}
+                      placeholder="G..."
+                    />
+                  </label>
+                  <label style={{ gridColumn: '1 / -1' }}>
+                    Wallet Label
+                    <input
+                      value={connectLabel}
+                      onChange={(e) => setConnectLabel(e.target.value)}
+                      placeholder="My Testnet Wallet"
+                    />
+                  </label>
+                </div>
+
+                <div className="form-actions">
+                  <button
+                    type="button"
+                    className="btn btn-lime"
+                    disabled={fundingBusy}
+                    onClick={() => handleFundAndConnectTestnet(false)}
+                  >
+                    Connect &amp; Sync
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={fundingBusy}
+                    onClick={() => handleFundAndConnectTestnet(true)}
+                  >
+                    {fundingBusy ? 'Funding...' : 'Fund with Friendbot'}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
