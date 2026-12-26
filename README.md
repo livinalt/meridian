@@ -33,6 +33,14 @@ Meridian is an intelligent, Stellar-native DeFi trading assistant that scans sup
 
 Meridian is built for **Stellar DeFi users and active traders** who want to monitor SDEX/AMM markets, test custom rules (plain-form or JSON), understand fees and risk before committing capital, and execute or halt trades from one transparent interface—without blindly trusting opaque bots.
 
+## How Meridian Works
+
+1. **Connect Self-Custodially**: Sign in with **Varial (Freighter)**, xBull, Albedo, Rabet, or a Stellar Testnet `G...` key (with one-click Friendbot funding) and link to the deployed **`meridian-vault`** Soroban contract.
+2. **Stream & Validate Stellar Markets**: Meridian polls Horizon Testnet ledgers and SDEX liquidity pools, checking data freshness (`max_data_age_secs`), source health, and monotonic ledger sequences before any strategy runs.
+3. **Evaluate Strategies & AI Risk Insights**: Built-in quantitative strategies (`SpotArbitrage`, `SignalTrading`) and user-defined custom strategies propose `OpportunityCandidate`s. An advisory-only AI layer scores and flags anomalies—never holding keys or bypassing risk.
+4. **Enforce Risk & Capital Guardrails**: Every trade passes shared `RiskPolicy` checks, **Exposure Guardrail** (`CapitalManager` max concurrent & total exposure reservations), **Daily Loss Limit**, and the **Emergency Stop** kill switch.
+5. **Simulate or Settle On-Chain**: Transactions are simulated first; in `Live` mode they are signed via Varial in the browser or isolated `EnvSecretSigner` (`MERIDIAN_STELLAR_SECRET_KEY`) on the backend and verified on Stellar Expert.
+
 ## Architecture & Workspace
 
 - [crates/meridian-core](crates/meridian-core) — Deterministic quantitative engine: strategy traits, spot-arbitrage/signal/flash-loan/liquidation/leverage modules, market-data freshness & sequence validation, shared `RiskPolicy`, `CapitalManager`, `ExecutionCoordinator`, `PaperLedger`, `FeeSchedule`, and `ControlPlaneState`.

@@ -43,6 +43,7 @@ interface StandaloneState {
 }
 
 function defaultState(): StandaloneState {
+
   return {
     kill_switch_active: false,
     active_portfolio_id: 'default',
@@ -114,7 +115,8 @@ function loadState(): StandaloneState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaultState();
-    return { ...defaultState(), ...JSON.parse(raw) };
+
+  return { ...defaultState(), ...JSON.parse(raw) };
   } catch {
     return defaultState();
   }
@@ -188,7 +190,8 @@ export async function fetchStandaloneSnapshot(): Promise<DashboardSnapshot> {
             const r1 = Math.round(parseFloat(r.reserves[1].amount || '0') * STROOPS);
             const a = parseAssetCode(r.reserves[0].asset);
             const b = parseAssetCode(r.reserves[1].asset);
-            return {
+
+  return {
               pool_id: r.id,
               venue: 'stellar-sdex-amm',
               pair: `${a}/${b}`,
@@ -253,12 +256,13 @@ export async function fetchStandaloneSnapshot(): Promise<DashboardSnapshot> {
     strategies: state.strategies,
     balances: isAuthenticated ? liveBalances : [],
     meridian_deposits: isAuthenticated ? state.meridian_deposits : [],
+    // Compute realized daily PnL from settled executions
     portfolio_risk: {
       max_total_exposure: 50_000,
       total_reserved: 0,
       active_reservations: 0,
       max_concurrent_reservations: 5,
-      realized_daily_pnl: 0,
+      realized_daily_pnl: state.recent_executions.filter((e) => e.status === 'settled').reduce((sum, e) => sum + e.net_profit, 0),
       max_daily_drawdown: state.trade_risk_policy.max_daily_loss,
     },
     trade_risk_policy: state.trade_risk_policy,
@@ -339,7 +343,8 @@ export async function handleStandalonePost(
       state.user_profile.auth_provider = 'stellar_wallet';
     }
     saveState(state);
-    return { ok: true };
+
+  return { ok: true };
   }
 
   if (path === '/api/portfolios/select') {
@@ -350,7 +355,8 @@ export async function handleStandalonePost(
     state.active_portfolio_id = id;
     state.portfolios = state.portfolios.map((p) => ({ ...p, active: p.id === id }));
     saveState(state);
-    return { ok: true };
+
+  return { ok: true };
   }
 
   if (path === '/api/portfolios/disconnect') {
@@ -358,7 +364,8 @@ export async function handleStandalonePost(
       p.id === state.active_portfolio_id ? { ...p, account_id: null, balances: [] } : p
     );
     saveState(state);
-    return { ok: true };
+
+  return { ok: true };
   }
 
   if (path === '/api/portfolios/deposit') {
@@ -413,7 +420,8 @@ export async function handleStandalonePost(
       state.meridian_deposits.push({ asset, available: amount, reserved: 0, total: amount });
     }
     saveState(state);
-    return { ok: true };
+
+  return { ok: true };
   }
 
   if (path === '/api/portfolios/withdraw') {
@@ -430,7 +438,8 @@ export async function handleStandalonePost(
     state.meridian_deposits[idx].available -= amount;
     state.meridian_deposits[idx].total -= amount;
     saveState(state);
-    return { ok: true };
+
+  return { ok: true };
   }
 
   if (path === '/api/wallets/fund-testnet') {
@@ -439,7 +448,8 @@ export async function handleStandalonePost(
     if (!res.ok) {
       throw new Error(`Friendbot returned HTTP ${res.status} (account may already be funded).`);
     }
-    return { ok: true };
+
+  return { ok: true };
   }
 
   if (path === '/api/profile') {
@@ -451,7 +461,8 @@ export async function handleStandalonePost(
       preferred_currency: String(body?.preferred_currency || state.user_profile.preferred_currency),
     };
     saveState(state);
-    return { ok: true };
+
+  return { ok: true };
   }
 
   if (path === '/api/profile/signout') {
@@ -465,18 +476,21 @@ export async function handleStandalonePost(
       p.id === state.active_portfolio_id ? { ...p, account_id: null, balances: [] } : p
     );
     saveState(state);
-    return { ok: true };
+
+  return { ok: true };
   }
 
   if (path === '/api/kill-switch/on') {
     state.kill_switch_active = true;
     saveState(state);
-    return { ok: true };
+
+  return { ok: true };
   }
   if (path === '/api/kill-switch/off') {
     state.kill_switch_active = false;
     saveState(state);
-    return { ok: true };
+
+  return { ok: true };
   }
 
   if (path.startsWith('/api/strategies/') && (path.endsWith('/enable') || path.endsWith('/disable'))) {
@@ -485,7 +499,8 @@ export async function handleStandalonePost(
     const enable = path.endsWith('/enable');
     state.strategies = state.strategies.map((s) => (s.id === id ? { ...s, enabled: enable } : s));
     saveState(state);
-    return { ok: true };
+
+  return { ok: true };
   }
 
   if (path === '/api/strategies') {
@@ -494,7 +509,8 @@ export async function handleStandalonePost(
     const kind = String(body?.kind || 'spot_arbitrage');
     state.strategies.push({ id, name, version: '0.1.0', kind, enabled: true });
     saveState(state);
-    return { ok: true };
+
+  return { ok: true };
   }
 
   if (path === '/api/risk-policy') {
@@ -506,7 +522,8 @@ export async function handleStandalonePost(
       live_enabled: Boolean(body?.live_enabled),
     };
     saveState(state);
-    return { ok: true };
+
+  return { ok: true };
   }
 
   if (path === '/api/trades/initiate') {
@@ -598,13 +615,15 @@ export async function handleStandalonePost(
       delivered_channels: ['in_app'],
     });
     saveState(state);
-    return { ok: true, status: executeLive ? 'settled' : 'simulated', tx_hash: txHash };
+
+  return { ok: true, status: executeLive ? 'settled' : 'simulated', tx_hash: txHash };
   }
 
   if (path === '/api/notifications/read-all') {
     state.notifications = state.notifications.map((n) => ({ ...n, read: true }));
     saveState(state);
-    return { ok: true };
+
+  return { ok: true };
   }
 
   if (path === '/api/notifications/settings') {
@@ -622,7 +641,8 @@ export async function handleStandalonePost(
       notify_on_kill_switch: Boolean(body?.notify_on_kill_switch),
     };
     saveState(state);
-    return { ok: true };
+
+  return { ok: true };
   }
 
   if (path === '/api/notifications/test') {
@@ -636,7 +656,8 @@ export async function handleStandalonePost(
       delivered_channels: ['in_app'],
     });
     saveState(state);
-    return { ok: true, delivered: ['in_app'] };
+
+  return { ok: true, delivered: ['in_app'] };
   }
 
   return { ok: true };
