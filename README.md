@@ -6,11 +6,47 @@ Meridian is an intelligent, Stellar-native DeFi trading assistant that scans sup
 
 - **Explainable Opportunity Engine**: Every opportunity shows expected net profit, estimated costs, and why it passed shared risk checks—with inline AI-assisted anomaly and confidence insights.
 - **User-Controlled Safety**: Choose simple presets (**Conservative**, **Balanced**, **Aggressive**), enforce daily loss and max-trade limits, and halt all activity anytime with the **Emergency Stop**.
-- **Stellar-Native**: Built for Stellar Horizon & Soroban RPC (`Replay`, `Paper`, `Simulation`, and gated `Live` modes).
+- **Stellar-Native**: Built for Stellar Horizon & Soroban RPC (`Replay`, `Paper`, `Simulation`, and gated `Live` modes), supporting Freighter/Varial, xBull, Albedo, Rabet, and direct Horizon Testnet mode (`Horizon Direct`) for browser-only deployments.
 - **User Stories & Journey**: See [docs/USER_STORIES.md](docs/USER_STORIES.md) for the end-to-end user journey and 5-section UX architecture.
 
 > [!NOTE]
 > Meridian is not a guaranteed-yield product. Returns are uncertain, strategies can lose money, and small balances may be uneconomic after fees, spreads, slippage, and failed transactions. Live mode is disabled by default.
+
+## Who Meridian Is For
+
+Meridian is built for **Stellar DeFi users and active traders** who want to monitor SDEX/AMM markets, test custom rules (plain-form or JSON), understand fees and risk before committing capital, and execute or halt trades from one transparent interface—without blindly trusting opaque bots.
+
+## How to Run (One-Command Demo)
+
+### Option A — Full Stack (Rust Engine + Stellar Testnet + Web UI)
+
+1. Start the Rust CLI & HTTP control-plane server (streams live Stellar Testnet ledgers, SDEX liquidity pools, and account balances):
+   ```bash
+   cargo run -p meridian-cli --locked -- simulation --testnet --account GABPSEEQMX6GWD75SGPDQR2W4NLNCCSWSBODDIR2JOWH4CGC6FGPBSO6 --sync-balances --strategies examples/custom_strategies.json --cycles 0 --interval 5 --serve --bind 127.0.0.1:8090
+   ```
+2. In a second terminal, start the React frontend (`http://127.0.0.1:5173`):
+   ```bash
+   cd frontend && npm install && npm run dev
+   ```
+   *(Or open the built-in HTML dashboard directly at `http://127.0.0.1:8090/`.)*
+
+### Option B — Live Frontend Only (Vercel / Horizon Direct Mode)
+
+When deployed to static hosting (such as Vercel) without `VITE_API_BASE` pointing to a hosted Rust backend, the React app automatically runs in **Horizon Direct** mode: it connects straight to `https://horizon-testnet.stellar.org` and `https://friendbot.stellar.org` for live ledger tracking, SDEX pool quotes, wallet connection, Friendbot funding, and browser-side trade simulation.
+
+### Environment Variables (No Secrets Committed)
+
+| Variable | Required For | Description |
+| :--- | :--- | :--- |
+| `MERIDIAN_STELLAR_SECRET_KEY` | Live Testnet submission (`live-testnet` / UI **Submit Live**) | 56-character Stellar `S...` secret seed for signing transactions |
+| `VITE_API_BASE` | Hosted frontend -> hosted Rust backend | Optional API base URL (e.g. `https://api.example.com`); defaults to relative `/api` with automatic **Horizon Direct** fallback |
+
+## Honest Scope & Stellar Testnet Verification
+
+In the spirit of transparent engineering:
+- **Live on Stellar Testnet**: Horizon ledger & SDEX liquidity-pool streaming, account balance sync (`--sync-balances`), Friendbot funding (`fund-testnet`), pure-Rust XDR transaction building (`xdr.rs`), isolated Ed25519 signing (`EnvSecretSigner`), Horizon `POST /transactions` & Soroban RPC `simulateTransaction` / `sendTransaction`, and wallet connection (Freighter/Varial, xBull, Albedo, Rabet, or `G...` key).
+- **Simulated / In-Memory**: Strategy backtesting (`replay`), `Paper` mode, `Horizon Direct` browser fallback (when no Rust backend is hosted), and Telegram/WhatsApp/Email alert webhooks unless configured with external webhook URLs/tokens.
+- **Testnet Account**: `GABPSEEQMX6GWD75SGPDQR2W4NLNCCSWSBODDIR2JOWH4CGC6FGPBSO6` (add your settled Testnet `tx_hash` links from `https://stellar.expert/explorer/testnet/tx/<hash>` here before final submission).
 
 ## Core Principles
 
