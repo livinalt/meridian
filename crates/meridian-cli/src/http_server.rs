@@ -307,6 +307,13 @@ pub fn route_request(
             let json = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into());
             http_response(200, "OK", "application/json", &json)
         }
+        ("POST", "/api/portfolios/disconnect") => {
+            let mut guard = state.lock().expect("control plane lock poisoned");
+            guard.disconnect_active_wallet();
+            let snap = guard.dashboard_snapshot(current_unix_secs(), tracked_assets);
+            let json = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into());
+            http_response(200, "OK", "application/json", &json)
+        }
         ("POST", "/api/portfolios/deposit") => {
             let req: DepositRequest = match serde_json::from_str(body) {
                 Ok(r) => r,
@@ -484,6 +491,13 @@ pub fn route_request(
             if let Err(err) = guard.update_user_profile(profile) {
                 return json_error(400, "Bad Request", &err.to_string());
             }
+            let snap = guard.dashboard_snapshot(current_unix_secs(), tracked_assets);
+            let json = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into());
+            http_response(200, "OK", "application/json", &json)
+        }
+        ("POST", "/api/profile/signout") => {
+            let mut guard = state.lock().expect("control plane lock poisoned");
+            guard.sign_out_profile();
             let snap = guard.dashboard_snapshot(current_unix_secs(), tracked_assets);
             let json = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into());
             http_response(200, "OK", "application/json", &json)

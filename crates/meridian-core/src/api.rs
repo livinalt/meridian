@@ -436,6 +436,26 @@ impl ControlPlaneState {
         Ok(())
     }
 
+    pub fn disconnect_active_wallet(&mut self) {
+        if self.active_portfolio_id != "default" && self.portfolios.contains_key("default") {
+            let old = self.active_portfolio_id.clone();
+            self.portfolios.remove(&old);
+            self.active_portfolio_id = "default".into();
+        }
+        if let Some(slot) = self.portfolios.get_mut(&self.active_portfolio_id) {
+            slot.account_id = None;
+        }
+    }
+
+    pub fn sign_out_profile(&mut self) {
+        self.user_profile = UserProfile {
+            display_name: "Guest".into(),
+            email: String::new(),
+            auth_provider: "guest".into(),
+            ..UserProfile::default()
+        };
+    }
+
     fn active_capital_manager(&self) -> &CapitalManager {
         &self
             .portfolios

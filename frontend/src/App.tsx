@@ -389,6 +389,34 @@ export default function App() {
     }
   }
 
+  async function handleDisconnectWallet() {
+    setWalletNotice(null);
+    try {
+      await postJson('/api/portfolios/disconnect');
+      setWalletModalOpen(false);
+      setNotice({ kind: 'ok', text: 'Wallet disconnected.' });
+      await fetchStatus();
+    } catch (err) {
+      setWalletNotice({ kind: 'error', text: (err as Error).message });
+    }
+  }
+
+  async function handleSignOut() {
+    setWalletNotice(null);
+    try {
+      await postJson('/api/profile/signout');
+      await postJson('/api/portfolios/disconnect');
+      setProfAuth('guest');
+      setProfName('Guest');
+      setProfEmail('');
+      setWalletModalOpen(false);
+      setNotice({ kind: 'ok', text: 'Signed out and wallet disconnected.' });
+      await fetchStatus();
+    } catch (err) {
+      setWalletNotice({ kind: 'error', text: (err as Error).message });
+    }
+  }
+
   async function handleKillSwitch() {
     if (!data) return;
     try {
@@ -1792,6 +1820,9 @@ export default function App() {
                       <Gear size={15} weight="bold" />
                       Alert Settings
                     </button>
+                    <button type="button" className="btn btn-danger" onClick={handleSignOut}>
+                      Sign Out
+                    </button>
                   </div>
                 </form>
               </div>
@@ -1821,6 +1852,9 @@ export default function App() {
                       <button type="button" className="btn" onClick={() => setWalletModalOpen(true)}>
                         <Wallet size={15} weight="bold" />
                         Switch or Link Another Wallet
+                      </button>
+                      <button type="button" className="btn btn-danger" onClick={handleDisconnectWallet}>
+                        Disconnect Wallet
                       </button>
                     </div>
                   </div>
@@ -1959,6 +1993,47 @@ export default function App() {
                 style={{ marginBottom: 16 }}
               >
                 {walletNotice.text}
+              </div>
+            )}
+
+            {(activePortfolio?.account_id || (profAuth && profAuth !== 'guest')) && (
+              <div
+                className="tx-item"
+                style={{
+                  marginBottom: 16,
+                  padding: '12px 14px',
+                  background: 'rgba(255,255,255,0.03)',
+                  borderRadius: 12,
+                }}
+              >
+                <div>
+                  <strong>
+                    {activePortfolio?.account_id
+                      ? `${activePortfolio.label} (${activePortfolio.account_id.slice(0, 4)}...${activePortfolio.account_id.slice(-4)})`
+                      : `Signed in as ${profName}`}
+                  </strong>
+                  <div className="tx-sub">
+                    {profEmail ? `${profEmail} · ${profAuth}` : `Auth: ${profAuth}`}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  {activePortfolio?.account_id && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={handleDisconnectWallet}
+                    >
+                      Disconnect
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={handleSignOut}
+                  >
+                    Sign Out
+                  </button>
+                </div>
               </div>
             )}
 

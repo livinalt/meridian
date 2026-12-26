@@ -61,7 +61,14 @@ impl EnvSecretSigner {
         unsigned_xdr: &[u8],
         seed_strkey: &str,
     ) -> Result<SignedTransaction, ExecutionError> {
-        let seed_bytes = decode_strkey(seed_strkey, STRKEY_VERSION_SEED)
+        let trimmed = seed_strkey.trim();
+        if trimmed == "S..." || trimmed.contains('.') {
+            return Err(ExecutionError::SigningFailed(format!(
+                "{} is still set to the placeholder \"{trimmed}\". Export your real 56-character Stellar Testnet secret key (starting with S).",
+                self.env_var
+            )));
+        }
+        let seed_bytes = decode_strkey(trimmed, STRKEY_VERSION_SEED)
             .map_err(|e| ExecutionError::SigningFailed(format!("invalid secret seed: {e}")))?;
 
         let signing_key = SigningKey::from_bytes(&seed_bytes);
