@@ -22,6 +22,10 @@ import {
 } from '@phosphor-icons/react';
 import type { DashboardSnapshot } from './types';
 import { fetchStandaloneSnapshot, handleStandalonePost } from './standaloneHorizon';
+import {
+  isConnected as freighterIsConnected,
+  requestAccess as freighterRequestAccess,
+} from '@stellar/freighter-api';
 
 type Tab = 'overview' | 'opportunities' | 'strategies' | 'portfolio' | 'safety' | 'profile' | 'alerts';
 type Preset = 'conservative' | 'balanced' | 'aggressive';
@@ -149,6 +153,7 @@ const PRESETS: Record<
 export default function App() {
   const [data, setData] = useState<DashboardSnapshot | null>(null);
   const [standaloneMode, setStandaloneMode] = useState(false);
+  const [varialDetected, setVarialDetected] = useState(false);
   const lastProfileJsonRef = useRef<string>('');
   const [tab, setTab] = useState<Tab>('overview');
   const [chartMode, setChartMode] = useState<'price' | 'scans'>('price');
@@ -278,6 +283,11 @@ export default function App() {
   useEffect(() => {
     fetchStatus();
     const timer = setInterval(fetchStatus, 2500);
+    freighterIsConnected()
+      .then((res) => {
+        if (res?.isConnected) setVarialDetected(true);
+      })
+      .catch(() => {});
     return () => clearInterval(timer);
   }, []);
 
@@ -318,16 +328,26 @@ export default function App() {
 
       if (wallet === 'freighter') {
         label = 'Varial (Freighter)';
-        const api = window.varialApi || window.freighterApi;
-        if (api) {
-          const res = await api.requestAccess();
-          addr = typeof res === 'string' ? res : res?.address;
-        } else if (window.varial?.requestAccess) {
-          const res = await window.varial.requestAccess();
-          addr = typeof res === 'string' ? res : res?.address;
+        const res = await freighterRequestAccess().catch(() => null);
+        if (res?.address) {
+          addr = res.address;
+          setVarialDetected(true);
+        } else if (res?.error) {
+          throw new Error(res.error.message || 'Varial access was rejected.');
         } else {
-          setShowManualKey(true);
-          throw new Error('Varial / Freighter extension not detected. Install Varial or enter your Stellar G... key below.');
+          const api = window.varialApi || window.freighterApi;
+          if (api) {
+            const legacy = await api.requestAccess();
+            addr = typeof legacy === 'string' ? legacy : legacy?.address;
+          } else if (window.varial?.requestAccess) {
+            const legacy = await window.varial.requestAccess();
+            addr = typeof legacy === 'string' ? legacy : legacy?.address;
+          } else {
+            setShowManualKey(true);
+            throw new Error(
+              'Varial / Freighter extension not detected. Unlock Varial in your browser or enter your Stellar G... key below.'
+            );
+          }
         }
       } else if (wallet === 'xbull') {
         label = 'xBull Wallet';
@@ -1816,9 +1836,8 @@ export default function App() {
                     <label>
                       Primary Sign-In Method
                       <select value={profAuth} onChange={(e) => setProfAuth(e.target.value)}>
-                        <option value="stellar_wallet">Direct Stellar Wallet (Web3)</option>
-                        <option value="privy_embedded">Privy (Email / Passkey + Linked Wallet)</option>
-                        <option value="passkey_local">Local Keystore</option>
+                        <option value="stellar_wallet">Stellar Wallet (Varial / xBull / Albedo / Rabet)</option>
+                        <option value="stellar_public_key">Stellar Testnet G... Key</option>
                       </select>
                     </label>
                     <label>
@@ -2066,8 +2085,9 @@ export default function App() {
                   Varial (Freighter)
                 </span>
                 <span className="badge badge-ok">
-                  {typeof window !== 'undefined' &&
-                  (window.varialApi || window.varial || window.freighterApi)
+                  {varialDetected ||
+                  (typeof window !== 'undefined' &&
+                    (window.varialApi || window.varial || window.freighterApi))
                     ? 'Detected'
                     : 'Extension'}
                 </span>
