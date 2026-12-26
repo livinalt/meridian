@@ -46,7 +46,10 @@ When deployed to static hosting (such as Vercel) without `VITE_API_BASE` pointin
 In the spirit of transparent engineering:
 - **Live on Stellar Testnet**: Horizon ledger & SDEX liquidity-pool streaming, account balance sync (`--sync-balances`), Friendbot funding (`fund-testnet`), pure-Rust XDR transaction building (`xdr.rs`), isolated Ed25519 signing (`EnvSecretSigner`), Horizon `POST /transactions` & Soroban RPC `simulateTransaction` / `sendTransaction`, and wallet connection (Freighter/Varial, xBull, Albedo, Rabet, or `G...` key).
 - **Simulated / In-Memory**: Strategy backtesting (`replay`), `Paper` mode, `Horizon Direct` browser fallback (when no Rust backend is hosted), and Telegram/WhatsApp/Email alert webhooks unless configured with external webhook URLs/tokens.
-- **Testnet Account**: `GABPSEEQMX6GWD75SGPDQR2W4NLNCCSWSBODDIR2JOWH4CGC6FGPBSO6` (add your settled Testnet `tx_hash` links from `https://stellar.expert/explorer/testnet/tx/<hash>` here before final submission).
+- **Testnet Account**: `GABPSEEQMX6GWD75SGPDQR2W4NLNCCSWSBODDIR2JOWH4CGC6FGPBSO6`
+- **Deployed Soroban Vault Contract (`meridian-vault`)**: `CAJRP2U5MIEAAKF4V64O5LPODAPGFJQYVZKXRL43Q533QLNTEQ65DNND` ([Stellar Lab](https://lab.stellar.org/r/testnet/contract/CAJRP2U5MIEAAKF4V64O5LPODAPGFJQYVZKXRL43Q533QLNTEQ65DNND))
+  - WASM Upload TX: [`c956075bd83c21b360758d1241022373386ad24bfc0b6f5cd9717ea4ca38abb1`](https://stellar.expert/explorer/testnet/tx/c956075bd83c21b360758d1241022373386ad24bfc0b6f5cd9717ea4ca38abb1)
+  - Contract Deploy TX: [`ffee4653221480996e436d80e9d2ce337ba333b40179ff2d042fa7ca5c29643c`](https://stellar.expert/explorer/testnet/tx/ffee4653221480996e436d80e9d2ce337ba333b40179ff2d042fa7ca5c29643c)
 
 ## Core Principles
 

@@ -175,7 +175,8 @@ export default function App() {
   const [vaultContractId, setVaultContractId] = useState<string>(
     () =>
       import.meta.env.VITE_MERIDIAN_VAULT_CONTRACT_ID ||
-      (typeof window !== 'undefined' ? localStorage.getItem('meridian_vault_contract_id') || '' : '')
+      (typeof window !== 'undefined' ? localStorage.getItem('meridian_vault_contract_id') || '' : '') ||
+      'CAJRP2U5MIEAAKF4V64O5LPODAPGFJQYVZKXRL43Q533QLNTEQ65DNND'
   );
 
   // Advanced custom strategy form state
