@@ -55,6 +55,15 @@ Live mode must be off by default. A kill switch must stop new execution requests
 - Circuit breakers, emergency stop and auditable decision records.
 - Clear separation of estimated, paper, simulated and realized PnL.
 
+## Monetization & Fee Model
+
+1. **Option 1 — Performance & Execution Fee (Integrated in `FeeSchedule`)**:
+   - `FeeSchedule` in `meridian-core` (`risk.rs` / `api.rs`) defines an execution fee (`5 bps` / `0.05%` on trade notional) and a performance fee (`500 bps` / `5%` on positive realized net profit), with an optional Stellar treasury account for on-chain fee settlement.
+   - Free on Testnet; fees are transparent and surfaced alongside `estimated_costs` before execution.
+2. **Option 2 — Pro Tier for 24/7 Hosted Automation (Planned)**:
+   - **Free Tier**: Self-hosted CLI, simulation, strategy presets, and manual/Horizon Direct execution.
+   - **Pro Tier (USDC / XLM or Stellar x402 micropayments)**: Hosted 24/7 cloud monitoring workers, multi-channel alerts (Telegram, WhatsApp, Email), and extended AI anomaly/market-regime insights.
+
 ## Implementation sequence
 
 1. [x] Quantitative strategy contracts and risk-policy foundation.
@@ -75,6 +84,7 @@ Live mode must be off by default. A kill switch must stop new execution requests
 16. [x] Stellar Testnet soak testing (funded Friendbot account, end-to-end Testnet `Live` settlement, and explorer verification).
 17. [x] User-defined declarative custom strategies (`--strategies <PATH.json>`) and advisory-only AI ranking/anomaly layer.
 18. [x] Interactive web frontend & expanded control-plane API (visual custom-strategy builder, advisory AI insights, live charts, and risk/kill-switch controls).
-19. [ ] Pre-Mainnet security gate signoff, optional atomic Soroban router/flash-loan contract, and Mainnet deployment.
+19. [ ] Pre-Mainnet security gate signoff, optional atomic Soroban router/flash-loan fee-splitter contract (Option 1), and Mainnet deployment.
+20. [ ] Pro Tier 24/7 hosted automation, x402/USDC subscription billing, and cloud alert workers (Option 2).
 
 EVM and cross-chain support follow after the Stellar-first path is proven.

@@ -2455,6 +2455,11 @@ export default function App() {
                   </select>
                 </label>
               </div>
+              <p className="tx-sub" style={{ marginTop: 12 }}>
+                Fee Schedule: {((data.fee_schedule?.execution_fee_bps ?? 5) / 100).toFixed(2)}% execution +{' '}
+                {((data.fee_schedule?.performance_fee_bps ?? 500) / 100).toFixed(1)}% on positive net profit
+                {data.fee_schedule?.treasury_account ? '' : ' (waived on Testnet)'}
+              </p>
               <div className="form-actions">
                 <button className="btn btn-lime" type="submit" disabled={tradeBusy}>
                   <ArrowsLeftRight size={15} weight="bold" />

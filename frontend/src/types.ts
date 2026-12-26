@@ -33,6 +33,12 @@ export interface PortfolioRiskView {
   max_daily_drawdown: number;
 }
 
+export interface FeeSchedule {
+  execution_fee_bps: number;
+  performance_fee_bps: number;
+  treasury_account: string | null;
+}
+
 export interface RiskPolicy {
   max_trade_notional: number;
   min_expected_net_profit: number;
@@ -180,6 +186,7 @@ export interface DashboardSnapshot {
   meridian_deposits: AssetBalance[];
   portfolio_risk: PortfolioRiskView;
   trade_risk_policy: RiskPolicy;
+  fee_schedule?: FeeSchedule;
   sources: SourceHealth[];
   active_reservations: CapitalReservation[];
   recent_reports: PipelineReport[];

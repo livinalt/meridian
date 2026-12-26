@@ -10,6 +10,43 @@ pub enum ExecutionMode {
     Live,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeeSchedule {
+    /// Execution fee in basis points on trade notional (e.g. 5 = 0.05%).
+    pub execution_fee_bps: u32,
+    /// Performance fee in basis points on positive realized net profit (e.g. 500 = 5%).
+    pub performance_fee_bps: u32,
+    /// Optional Stellar treasury account (`G...`) for on-chain fee settlement.
+    pub treasury_account: Option<String>,
+}
+
+impl Default for FeeSchedule {
+    fn default() -> Self {
+        Self {
+            execution_fee_bps: 5,
+            performance_fee_bps: 500,
+            treasury_account: None,
+        }
+    }
+}
+
+impl FeeSchedule {
+    /// Computes the combined platform fee (execution + positive-profit performance fee).
+    pub fn compute_platform_fee(&self, notional: i128, net_profit: i128) -> i128 {
+        let exec_fee = if notional > 0 {
+            notional.saturating_mul(i128::from(self.execution_fee_bps)) / 10_000
+        } else {
+            0
+        };
+        let perf_fee = if net_profit > 0 {
+            net_profit.saturating_mul(i128::from(self.performance_fee_bps)) / 10_000
+        } else {
+            0
+        };
+        exec_fee.saturating_add(perf_fee)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RiskPolicy {
     pub max_trade_notional: i128,

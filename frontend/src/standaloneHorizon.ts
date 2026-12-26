@@ -249,6 +249,11 @@ export async function fetchStandaloneSnapshot(): Promise<DashboardSnapshot> {
       max_daily_drawdown: state.trade_risk_policy.max_daily_loss,
     },
     trade_risk_policy: state.trade_risk_policy,
+    fee_schedule: {
+      execution_fee_bps: 5,
+      performance_fee_bps: 500,
+      treasury_account: null,
+    },
     sources: [
       {
         source_id: 'stellar-horizon-testnet',

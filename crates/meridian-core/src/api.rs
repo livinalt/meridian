@@ -10,7 +10,7 @@ use crate::market_data::{MarketDataSnapshot, SourceHealth, SourceId};
 use crate::model::AssetId;
 use crate::paper_trading::PaperLedger;
 use crate::pipeline::PipelineReport;
-use crate::risk::{ExecutionMode, RiskPolicy};
+use crate::risk::{ExecutionMode, FeeSchedule, RiskPolicy};
 use crate::strategy::{Strategy, StrategyDescriptor, StrategyError, StrategyId, StrategyRegistry};
 
 const MAX_AUDIT_HISTORY: usize = 50;
@@ -178,6 +178,7 @@ pub struct DashboardSnapshot {
     pub meridian_deposits: Vec<AssetBalanceView>,
     pub portfolio_risk: PortfolioRiskView,
     pub trade_risk_policy: RiskPolicy,
+    pub fee_schedule: FeeSchedule,
     pub sources: Vec<SourceHealth>,
     pub active_reservations: Vec<CapitalReservation>,
     pub recent_reports: Vec<PipelineReport>,
@@ -217,6 +218,7 @@ pub struct ControlPlaneState {
     notifications: VecDeque<PlatformNotification>,
     next_notification_seq: u64,
     risk_policy: RiskPolicy,
+    fee_schedule: FeeSchedule,
     execution_mode: ExecutionMode,
     kill_switch_active: bool,
     sources: BTreeMap<SourceId, SourceHealth>,
@@ -253,6 +255,7 @@ impl ControlPlaneState {
             notifications: VecDeque::with_capacity(MAX_AUDIT_HISTORY),
             next_notification_seq: 1,
             risk_policy,
+            fee_schedule: FeeSchedule::default(),
             execution_mode: ExecutionMode::Paper,
             kill_switch_active: false,
             sources: BTreeMap::new(),
@@ -805,6 +808,7 @@ impl ControlPlaneState {
             meridian_deposits,
             portfolio_risk: self.portfolio_risk_summary(),
             trade_risk_policy: self.risk_policy.clone(),
+            fee_schedule: self.fee_schedule.clone(),
             sources: self.sources.values().cloned().collect(),
             active_reservations: if is_authenticated {
                 self.active_capital_manager().active_reservations()
