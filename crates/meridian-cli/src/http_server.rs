@@ -58,6 +58,7 @@ struct InitiateTradeRequest {
     strategy_id: String,
     max_slippage_bps: Option<u32>,
     min_profit: Option<i128>,
+    execute_live: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -385,9 +386,19 @@ pub fn route_request(
                 confidence: Some(0.95),
             };
 
+            let execute_live = req.execute_live.unwrap_or(false);
+            if execute_live && std::env::var("MERIDIAN_STELLAR_SECRET_KEY").is_err() {
+                let _ = guard.capital_manager_mut().release(&res.reservation_id);
+                return json_error(
+                    400,
+                    "Bad Request",
+                    "Set MERIDIAN_STELLAR_SECRET_KEY on the backend before submitting live Testnet transactions.",
+                );
+            }
+
             let exec_policy = ExecutionPolicy {
                 signing: SigningPolicy {
-                    live_signing_enabled: false,
+                    live_signing_enabled: execute_live,
                     allowed_networks: ["stellar-testnet".into()].into_iter().collect(),
                     allowed_contracts: ["SDEX_PATH_PAYMENT".into(), "C_SOROSWAP_ROUTER".into()]
                         .into_iter()
@@ -411,6 +422,9 @@ pub fn route_request(
             {
                 adapter = adapter.with_source_account(acct);
             }
+            if execute_live {
+                adapter = adapter.with_live_submit(true);
+            }
 
             let exec_req = ExecutionRequest {
                 idempotency_key: format!("ui-trade-{now}"),
@@ -419,28 +433,41 @@ pub fn route_request(
                 network: "stellar-testnet".into(),
                 target_contract: "SDEX_PATH_PAYMENT".into(),
                 max_fee_stroops: 50_000,
-                mode: ExecutionMode::Simulation,
+                mode: if execute_live {
+                    ExecutionMode::Live
+                } else {
+                    ExecutionMode::Simulation
+                },
                 kill_switch_active: snap.kill_switch_active,
             };
 
-            match coordinator.execute(
-                exec_req,
-                &adapter,
-                &UiReadOnlySigner,
-                guard.capital_manager_mut(),
-            ) {
+            let env_signer = crate::signer::EnvSecretSigner::new("MERIDIAN_STELLAR_SECRET_KEY");
+            let signer_ref: &dyn TransactionSigner = if execute_live {
+                &env_signer
+            } else {
+                &UiReadOnlySigner
+            };
+
+            match coordinator.execute(exec_req, &adapter, signer_ref, guard.capital_manager_mut()) {
                 Ok(rec) => {
                     guard.record_execution(rec.clone());
                     if should_notify(guard.notification_settings(), "trade") {
-                        dispatch_notification(
-                            &mut guard,
-                            "trade",
-                            "Trade Initiated & Simulated",
-                            &format!(
+                        let title = if rec.tx_hash.is_some() {
+                            "Live Testnet Transaction Settled"
+                        } else {
+                            "Trade Initiated & Simulated"
+                        };
+                        let msg = match &rec.tx_hash {
+                            Some(hash) => format!(
+                                "Candidate {} settled on Stellar Testnet (tx: {}).",
+                                rec.candidate_id, hash
+                            ),
+                            None => format!(
                                 "Candidate {} simulated (net profit: +{} units).",
                                 rec.candidate_id, rec.net_profit
                             ),
-                        );
+                        };
+                        dispatch_notification(&mut guard, "trade", title, &msg);
                     }
                     let json = serde_json::to_string_pretty(&rec).unwrap_or_else(|_| "{}".into());
                     http_response(201, "Created", "application/json", &json)

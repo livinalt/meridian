@@ -268,6 +268,64 @@ pub fn build_unsigned_path_payment_xdr(
     xdr.into_bytes()
 }
 
+/// Builds a valid unsigned Stellar `TransactionEnvelope` (`ENVELOPE_TYPE_TX = 2`)
+/// containing a native XLM `Payment` operation (`OperationType::PAYMENT = 1`)
+/// for verifiable Testnet execution without requiring pre-existing custom trustlines.
+pub fn build_unsigned_payment_xdr(
+    source_key: &[u8; 32],
+    sequence_number: i64,
+    fee_stroops: u32,
+    amount_stroops: i64,
+) -> Vec<u8> {
+    let mut xdr = XdrEncoder::new();
+
+    // EnvelopeType::ENVELOPE_TYPE_TX (2)
+    xdr.write_u32(2);
+    // sourceAccount: MuxedAccount
+    xdr.write_muxed_account_ed25519(source_key);
+    // fee: uint32
+    xdr.write_u32(fee_stroops);
+    // seqNum: SequenceNumber (int64)
+    xdr.write_i64(sequence_number);
+    // cond: Preconditions (PRECOND_NONE = 0)
+    xdr.write_u32(0);
+    // memo: Memo (MEMO_NONE = 0)
+    xdr.write_u32(0);
+
+    // operations: Operation<100> (length = 1)
+    xdr.write_u32(1);
+    // Operation.sourceAccount: optional MuxedAccount (None = false)
+    xdr.write_bool(false);
+    // Operation.body: OperationType::PAYMENT (1)
+    xdr.write_u32(1);
+    // destination: MuxedAccount
+    xdr.write_muxed_account_ed25519(source_key);
+    // asset: ASSET_TYPE_NATIVE (0)
+    xdr.write_u32(0);
+    // amount: int64 (in stroops)
+    xdr.write_i64(amount_stroops);
+
+    // Transaction.ext: v0 (0)
+    xdr.write_u32(0);
+    // TransactionV1Envelope.signatures: DecoratedSignature<20> (empty = 0)
+    xdr.write_u32(0);
+
+    xdr.into_bytes()
+}
+
+pub fn url_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    for b in input.bytes() {
+        match b {
+            b'+' => out.push_str("%2B"),
+            b'/' => out.push_str("%2F"),
+            b'=' => out.push_str("%3D"),
+            _ => out.push(b as char),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

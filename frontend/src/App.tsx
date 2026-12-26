@@ -192,6 +192,7 @@ export default function App() {
   const [selectedStrategyId, setSelectedStrategyId] = useState('');
   const [maxSlippagePct, setMaxSlippagePct] = useState('0.5');
   const [minTradeProfit, setMinTradeProfit] = useState('15');
+  const [tradeExecuteLive, setTradeExecuteLive] = useState(false);
   const [tradeBusy, setTradeBusy] = useState(false);
   const [tradeNotice, setTradeNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
@@ -226,33 +227,24 @@ export default function App() {
       if (!res.ok) return;
       const snap: DashboardSnapshot = await res.json();
       setData(snap);
-      if (!selectedStrategyId && snap.strategies.length > 0) {
-        setSelectedStrategyId(snap.strategies[0].id);
+      if (snap.strategies.length > 0) {
+        setSelectedStrategyId((prev) => prev || snap.strategies[0].id);
       }
-      if (!profName && snap.user_profile) {
-        setProfName(snap.user_profile.display_name);
-        setProfEmail(snap.user_profile.email);
-        setProfAuth(snap.user_profile.auth_provider);
-        setProfNetwork(snap.user_profile.default_network);
+      if (snap.user_profile) {
+        setProfName((prev) => prev || snap.user_profile.display_name);
+        setProfEmail((prev) => prev || snap.user_profile.email);
+        setProfAuth((prev) => prev || snap.user_profile.auth_provider);
+        setProfNetwork((prev) => prev || snap.user_profile.default_network);
       }
-      if (snap.notification_settings && !tgChatId && !waNumber && !emailAddr) {
-        setInAppEnabled(snap.notification_settings.in_app_enabled);
-        setTgEnabled(snap.notification_settings.telegram_enabled);
-        setTgChatId(snap.notification_settings.telegram_chat_id || '');
-        setWaEnabled(snap.notification_settings.whatsapp_enabled);
-        setWaNumber(snap.notification_settings.whatsapp_number || '');
-        setEmailEnabled(snap.notification_settings.email_enabled);
-        setEmailAddr(snap.notification_settings.email_address || '');
-        setNotifyOpp(snap.notification_settings.notify_on_opportunity);
-        setNotifyTrade(snap.notification_settings.notify_on_trade);
-        setNotifyKill(snap.notification_settings.notify_on_kill_switch);
+      if (snap.notification_settings) {
+        setTgChatId((prev) => prev || snap.notification_settings.telegram_chat_id || '');
+        setWaNumber((prev) => prev || snap.notification_settings.whatsapp_number || '');
+        setEmailAddr((prev) => prev || snap.notification_settings.email_address || '');
       }
-      if (!maxTrade) {
-        setMaxTrade(String(snap.trade_risk_policy.max_trade_notional));
-        setMinProfit(String(snap.trade_risk_policy.min_expected_net_profit));
-        setMaxAge(String(snap.trade_risk_policy.max_data_age_secs));
-        setMaxDailyLoss(String(snap.trade_risk_policy.max_daily_loss));
-      }
+      setMaxTrade((prev) => prev || String(snap.trade_risk_policy.max_trade_notional));
+      setMinProfit((prev) => prev || String(snap.trade_risk_policy.min_expected_net_profit));
+      setMaxAge((prev) => prev || String(snap.trade_risk_policy.max_data_age_secs));
+      setMaxDailyLoss((prev) => prev || String(snap.trade_risk_policy.max_daily_loss));
     } catch {
       // Backend starting up
     }
@@ -574,11 +566,14 @@ export default function App() {
         strategy_id: selectedStrategyId || data?.strategies[0]?.id || 'manual-entry',
         max_slippage_bps: Math.round(Number(maxSlippagePct) * 100),
         min_profit: Number(minTradeProfit),
+        execute_live: tradeExecuteLive,
       });
       setTradeModalOpen(false);
       setNotice({
         kind: 'ok',
-        text: `Trade initiated & simulated (${rec.candidate_id}). Monitoring live in Portfolio & Activity.`,
+        text: rec.tx_hash
+          ? `Settled on Stellar Testnet! Tx Hash: ${rec.tx_hash}`
+          : `Trade simulated (${rec.candidate_id}). Monitoring live in Portfolio & Activity.`,
       });
       await fetchStatus();
     } catch (err) {
@@ -2328,7 +2323,7 @@ export default function App() {
                     required
                   />
                 </label>
-                <label style={{ gridColumn: '1 / -1' }}>
+                <label>
                   Minimum Expected Net Profit (base units)
                   <input
                     type="number"
@@ -2337,11 +2332,27 @@ export default function App() {
                     required
                   />
                 </label>
+                <label>
+                  Execution Mode
+                  <select
+                    value={tradeExecuteLive ? 'live' : 'sim'}
+                    onChange={(e) => setTradeExecuteLive(e.target.value === 'live')}
+                  >
+                    <option value="sim">Simulate Only (Safe Dry-Run)</option>
+                    <option value="live">Submit Live to Stellar Testnet</option>
+                  </select>
+                </label>
               </div>
               <div className="form-actions">
                 <button className="btn btn-lime" type="submit" disabled={tradeBusy}>
                   <ArrowsLeftRight size={15} weight="bold" />
-                  {tradeBusy ? 'Simulating & Initiating...' : 'Simulate & Initiate Trade'}
+                  {tradeBusy
+                    ? tradeExecuteLive
+                      ? 'Submitting to Stellar Testnet...'
+                      : 'Simulating...'
+                    : tradeExecuteLive
+                    ? 'Simulate & Submit Live'
+                    : 'Simulate & Initiate Trade'}
                 </button>
                 <button
                   type="button"
