@@ -245,10 +245,9 @@ pub fn build_unsigned_path_payment_xdr(
     xdr.write_i64(sequence_number);
     // cond: Preconditions (PRECOND_NONE = 0)
     xdr.write_u32(0);
-    // memo: Memo (MEMO_TEXT = 1)
-    xdr.write_u32(1);
-    let truncated_memo = &memo_text[..memo_text.len().min(28)];
-    xdr.write_string(truncated_memo);
+    // memo: Memo (MEMO_NONE = 0; Soroban RPC rejects transactions with memos)
+    let _ = memo_text;
+    xdr.write_u32(0);
 
     // operations: Operation<100> (length = 1)
     xdr.write_u32(1);

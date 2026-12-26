@@ -192,6 +192,8 @@ export default function App() {
   const [selectedStrategyId, setSelectedStrategyId] = useState('');
   const [maxSlippagePct, setMaxSlippagePct] = useState('0.5');
   const [minTradeProfit, setMinTradeProfit] = useState('15');
+  const [tradeBusy, setTradeBusy] = useState(false);
+  const [tradeNotice, setTradeNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
   // Risk Policy form state
   const [maxTrade, setMaxTrade] = useState('');
@@ -561,6 +563,8 @@ export default function App() {
 
   async function handleInitiateTrade(e: FormEvent) {
     e.preventDefault();
+    setTradeNotice(null);
+    setTradeBusy(true);
     try {
       const rec = await postJson('/api/trades/initiate', {
         funding_source: fundingSource,
@@ -578,7 +582,9 @@ export default function App() {
       });
       await fetchStatus();
     } catch (err) {
-      setNotice({ kind: 'error', text: (err as Error).message });
+      setTradeNotice({ kind: 'error', text: (err as Error).message });
+    } finally {
+      setTradeBusy(false);
     }
   }
 
@@ -2255,6 +2261,15 @@ export default function App() {
               </button>
             </div>
 
+            {tradeNotice && (
+              <div
+                className={`alert ${tradeNotice.kind === 'error' ? 'alert-error' : 'alert-ok'}`}
+                style={{ marginBottom: 16 }}
+              >
+                {tradeNotice.text}
+              </div>
+            )}
+
             <form onSubmit={handleInitiateTrade}>
               <div className="form-grid">
                 <label>
@@ -2324,9 +2339,9 @@ export default function App() {
                 </label>
               </div>
               <div className="form-actions">
-                <button className="btn btn-lime" type="submit">
+                <button className="btn btn-lime" type="submit" disabled={tradeBusy}>
                   <ArrowsLeftRight size={15} weight="bold" />
-                  Simulate &amp; Initiate Trade
+                  {tradeBusy ? 'Simulating & Initiating...' : 'Simulate & Initiate Trade'}
                 </button>
                 <button
                   type="button"
