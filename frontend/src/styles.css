@@ -1148,6 +1148,65 @@ a:hover {
   .shell {
     padding: 16px 16px 32px;
   }
+  .topbar {
+    gap: 12px;
+    margin-bottom: 20px;
+  }
+  .brand {
+    order: 1;
+    width: 100%;
+    gap: 8px;
+    flex-wrap: nowrap;
+  }
+  .topbar-right {
+    order: 2;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .topbar-right::-webkit-scrollbar {
+    display: none;
+  }
+  .topbar-right .btn-sm {
+    padding: 6px 10px;
+    font-size: 12px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .topbar-right .icon-btn {
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+  }
+  .nav-pills {
+    order: 3;
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    border-radius: 14px;
+    padding: 4px;
+    gap: 4px;
+  }
+  .nav-pills::-webkit-scrollbar {
+    display: none;
+  }
+  .nav-pill {
+    white-space: nowrap;
+    flex-shrink: 0;
+    padding: 8px 14px;
+    font-size: 13px;
+  }
+  .page-header {
+    gap: 12px;
+    margin-bottom: 16px;
+  }
   .workspace {
     grid-template-columns: minmax(0, 1fr);
   }

@@ -154,6 +154,12 @@ const PRESETS: Record<
 export default function App() {
   const [data, setData] = useState<DashboardSnapshot | null>(null);
   const [standaloneMode, setStandaloneMode] = useState(false);
+  const standaloneRef = useRef<boolean>(
+    !API_BASE &&
+      typeof window !== 'undefined' &&
+      window.location.hostname !== 'localhost' &&
+      window.location.hostname !== '127.0.0.1'
+  );
   const [varialDetected, setVarialDetected] = useState(false);
   const lastProfileJsonRef = useRef<string>('');
   const [tab, setTab] = useState<Tab>('overview');
@@ -249,21 +255,27 @@ export default function App() {
 
   async function fetchStatus() {
     let snap: DashboardSnapshot | null = null;
-    try {
-      const res = await fetch(`${API_BASE}/api/status`);
-      if (res.ok) {
-        const contentType = res.headers.get('content-type') || '';
-        if (contentType.includes('application/json')) {
-          snap = await res.json();
-          setStandaloneMode(false);
+    if (!standaloneRef.current) {
+      try {
+        const res = await fetch(`${API_BASE}/api/status`);
+        if (res.ok) {
+          const contentType = res.headers.get('content-type') || '';
+          if (contentType.includes('application/json')) {
+            snap = await res.json();
+            setStandaloneMode(false);
+          }
+        } else if (res.status === 404) {
+          standaloneRef.current = true;
         }
+      } catch {
+        // Backend not reachable (e.g. Vercel frontend-only deployment)
+        standaloneRef.current = true;
       }
-    } catch {
-      // Backend not reachable (e.g. Vercel frontend-only deployment)
     }
 
     if (!snap) {
       snap = await fetchStandaloneSnapshot();
+      standaloneRef.current = true;
       setStandaloneMode(true);
     }
 
