@@ -975,7 +975,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand">
           <div className="brand-mark">
-            <Pulse size={18} weight="bold" />
+            <img src="/meridian-favicon.png" alt="Meridian" className="brand-logo-img" />
           </div>
           <span>Meridian</span>
           <span className="badge badge-ok" style={{ marginLeft: 4 }}>
