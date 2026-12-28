@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: meridian-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: MERIDIAN_ACCOUNT
+        value: GABPSEEQMX6GWD75SGPDQR2W4NLNCCSWSBODDIR2JOWH4CGC6FGPBSO6
+      # Optional: set in Render Dashboard (never commit secrets)
+      - key: MERIDIAN_STELLAR_SECRET_KEY
+        sync: false
