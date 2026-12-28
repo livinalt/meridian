@@ -22,6 +22,7 @@ import {
 } from '@phosphor-icons/react';
 import type { DashboardSnapshot } from './types';
 import { fetchStandaloneSnapshot, handleStandalonePost } from './standaloneHorizon';
+import { InfoTooltip } from './InfoTooltip';
 import {
   isConnected as freighterIsConnected,
   requestAccess as freighterRequestAccess,
@@ -1160,7 +1161,10 @@ export default function App() {
 
                 <div className="card kpi-card">
                   <div className="kpi-top">
-                    <span className="kpi-label">Meridian Vault Deposit</span>
+                    <span className="kpi-label with-tip">
+                      Meridian Vault Deposit
+                      <InfoTooltip text="Funds allocated inside your Meridian Vault for fast, risk-capped strategy execution. You can deposit or withdraw back to your Stellar wallet anytime." />
+                    </span>
                     <button className="arrow-badge" onClick={() => setTab('portfolio')} aria-label="Deposit funds">
                       <ArrowUpRight size={15} weight="bold" />
                     </button>
@@ -1176,7 +1180,10 @@ export default function App() {
 
                 <div className="card kpi-card">
                   <div className="kpi-top">
-                    <span className="kpi-label">Today&apos;s Realized PnL</span>
+                    <span className="kpi-label with-tip">
+                      Today&apos;s Realized PnL
+                      <InfoTooltip text="Net profit or loss from settled live transactions today. Simulated dry-runs are tracked separately and never counted as realized profit." />
+                    </span>
                     <button className="arrow-badge" onClick={() => setTab('portfolio')} aria-label="View trade history">
                       <ArrowUpRight size={15} weight="bold" />
                     </button>
@@ -1192,7 +1199,10 @@ export default function App() {
 
                 <div className="card kpi-card">
                   <div className="kpi-top">
-                    <span className="kpi-label">Market Opportunities</span>
+                    <span className="kpi-label with-tip">
+                      Market Opportunities
+                      <InfoTooltip text="Active spreads or signals that passed fee, slippage, and freshness safety checks under your current risk preset." />
+                    </span>
                     <button className="arrow-badge" onClick={() => setTab('opportunities')} aria-label="View opportunities">
                       <ArrowUpRight size={15} weight="bold" />
                     </button>
@@ -1209,10 +1219,11 @@ export default function App() {
                 <div className="card">
                   <div className="card-head">
                     <div>
-                      <h2 className="card-title">
+                      <h2 className="card-title with-tip">
                         {chartMode === 'price'
                           ? `Market Price — ${selectedPool?.pair || priceSlice[0]?.pair || 'XLM/USDC'}`
                           : 'Ledger Scan Activity'}
+                        <InfoTooltip text="Select any Stellar pool chip below to view its exchange rate over recent ledgers, or switch to Ledger Scans to see how many safety checks ran per ledger." />
                       </h2>
                       <p className="tx-sub" style={{ margin: '4px 0 0' }}>
                         {chartMode === 'price' && selectedPool
@@ -1312,7 +1323,10 @@ export default function App() {
                 <div className="card">
                   <div className="card-head">
                     <div>
-                      <h2 className="card-title">Available Stellar Pools &amp; Opportunities</h2>
+                      <h2 className="card-title with-tip">
+                        Available Stellar Pools &amp; Opportunities
+                        <InfoTooltip text="Live liquidity pools from Stellar Testnet Horizon. Each row shows its exchange rate, pool fee, risk tier alignment (Conservative, Balanced, or Aggressive), and a quick Trade button." />
+                      </h2>
                       <p className="tx-sub" style={{ margin: '4px 0 0' }}>
                         Risk profile: <strong>{PRESETS[activePreset].label}</strong> · Click any pool to trade
                       </p>
@@ -1411,7 +1425,10 @@ export default function App() {
                         <ShieldCheck size={18} weight="bold" />
                       </div>
                       <div>
-                        <div style={{ fontWeight: 600, fontSize: 14 }}>Exposure Guardrail</div>
+                        <div className="with-tip" style={{ fontWeight: 600, fontSize: 14 }}>
+                          Exposure Guardrail
+                          <InfoTooltip text="Tracks how much capital is currently reserved in active, in-flight trades compared to your max exposure cap. It returns to 0% once trades settle or release." />
+                        </div>
                         <div className="tx-sub tabular">
                           {data.portfolio_risk.total_reserved.toLocaleString()} /{' '}
                           {data.portfolio_risk.max_total_exposure.toLocaleString()} units
@@ -1435,7 +1452,10 @@ export default function App() {
                         <ChartLineDown size={18} weight="bold" />
                       </div>
                       <div>
-                        <div style={{ fontWeight: 600, fontSize: 14 }}>Daily Loss Limit</div>
+                        <div className="with-tip" style={{ fontWeight: 600, fontSize: 14 }}>
+                          Daily Loss Limit
+                          <InfoTooltip text="Automatically halts new trades if today's realized losses reach your configured cap. Adjust this limit anytime in Risk & Safety." />
+                        </div>
                         <div className="tx-sub tabular">
                           {drawdownUsed.toLocaleString()} /{' '}
                           {data.portfolio_risk.max_daily_drawdown.toLocaleString()} units
@@ -1456,7 +1476,10 @@ export default function App() {
 
                 <div className="card">
                   <div className="card-head">
-                    <h2 className="card-title">Recent Trade &amp; Scan Activity</h2>
+                    <h2 className="card-title with-tip">
+                      Recent Trade &amp; Scan Activity
+                      <InfoTooltip text="Shows your latest simulated and settled trades. Settled live transactions include a direct Stellar Expert explorer link for verification." />
+                    </h2>
                     <button className="chip" onClick={() => setTab('portfolio')}>
                       Full History
                     </button>
@@ -1528,7 +1551,10 @@ export default function App() {
 
                 <div className="card">
                   <div className="card-head">
-                    <h2 className="card-title">Active Strategy Mix</h2>
+                    <h2 className="card-title with-tip">
+                      Active Strategy Mix
+                      <InfoTooltip text="Visual breakdown of your active trading strategies by execution activity and PnL weight. Click Manage to pause, enable, or add custom strategies." />
+                    </h2>
                     <button className="chip" onClick={() => setTab('strategies')}>
                       Manage
                     </button>
@@ -1798,7 +1824,10 @@ export default function App() {
               <div className="card">
                 <div className="card-head">
                   <div>
-                    <h2 className="card-title">Meridian Soroban Vault Contract</h2>
+                    <h2 className="card-title with-tip">
+                      Meridian Soroban Vault Contract
+                      <InfoTooltip text="Public self-custodial Soroban smart contract deployed on Stellar Testnet. Handles user deposits, withdrawals, per-user risk caps, and transparent trade fee records." />
+                    </h2>
                     <p className="tx-sub" style={{ margin: '4px 0 0' }}>
                       Shared on-chain contract (<code>deposit</code>, <code>withdraw</code>, <code>set_risk_cap</code>, <code>record_trade</code>)
                     </p>
@@ -1878,7 +1907,10 @@ export default function App() {
 
                 <div className="card">
                   <div className="card-head">
-                    <h2 className="card-title">Deposit into Meridian Vault</h2>
+                    <h2 className="card-title with-tip">
+                      Deposit into Meridian Vault
+                      <InfoTooltip text="Move assets between your connected Stellar wallet and your Meridian Vault allocation. Withdrawals return funds directly to your wallet." />
+                    </h2>
                   </div>
                   <form onSubmit={handleDepositToMeridian}>
                     <div className="form-grid">
@@ -1920,7 +1952,10 @@ export default function App() {
 
               <div className="card">
                 <div className="card-head">
-                  <h2 className="card-title">Trade History &amp; Active Monitoring</h2>
+                  <h2 className="card-title with-tip">
+                    Trade History &amp; Active Monitoring
+                    <InfoTooltip text="Complete audit log of every simulated dry-run and settled on-chain trade, including status, PnL type, and clickable Stellar Expert transaction hashes." />
+                  </h2>
                   <button className="btn btn-lime btn-sm" onClick={() => setTradeModalOpen(true)}>
                     <ArrowsLeftRight size={14} weight="bold" />
                     Initiate New Trade
@@ -1978,7 +2013,10 @@ export default function App() {
             <div className="page-grid">
               <div className="card">
                 <div className="card-head">
-                  <h2 className="card-title">Safety Limits &amp; Loss Protection</h2>
+                  <h2 className="card-title with-tip">
+                    Safety Limits &amp; Loss Protection
+                    <InfoTooltip text="Hard guardrails enforced on every trade before simulation or signing. Strategies and AI insights can never override these limits." />
+                  </h2>
                 </div>
                 <form onSubmit={handleUpdateRiskPolicy}>
                   <div className="form-grid">
