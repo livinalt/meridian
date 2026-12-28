@@ -9,6 +9,7 @@ import {
   Gear,
   House,
   Lightning,
+  List,
   Plus,
   Power,
   Pulse,
@@ -173,6 +174,7 @@ export default function App() {
   const [tradeModalOpen, setTradeModalOpen] = useState(false);
   const [depositModalOpen, setDepositModalOpen] = useState(false);
   const [killSwitchModalOpen, setKillSwitchModalOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [notifModalOpen, setNotifModalOpen] = useState(false);
   const [walletModalOpen, setWalletModalOpen] = useState(false);
 
@@ -980,13 +982,17 @@ export default function App() {
             Testnet
           </span>
           {standaloneMode && (
-            <span className="badge badge-muted" style={{ marginLeft: 4 }} title="Connected directly to Stellar Horizon Testnet">
+            <span
+              className="badge badge-muted desktop-only"
+              style={{ marginLeft: 4 }}
+              title="Connected directly to Stellar Horizon Testnet"
+            >
               Horizon Direct
             </span>
           )}
         </div>
 
-        <nav className="nav-pills" aria-label="Primary Navigation">
+        <nav className="nav-pills desktop-only" aria-label="Primary Navigation">
           {topNavItems.map((item) => (
             <button
               key={item.id}
@@ -1000,7 +1006,7 @@ export default function App() {
 
         <div className="topbar-right">
           <button
-            className="btn btn-sm"
+            className="btn btn-sm desktop-only"
             onClick={() => setWalletModalOpen(true)}
             title="Connect or Switch Stellar Wallet"
           >
@@ -1023,7 +1029,7 @@ export default function App() {
           </button>
 
           <button
-            className="icon-btn"
+            className="icon-btn desktop-only"
             onClick={() => setTab('alerts')}
             aria-label="Alert Settings"
             title="Alert Channel Settings (Telegram, WhatsApp, Email)"
@@ -1032,7 +1038,7 @@ export default function App() {
           </button>
 
           <button
-            className="icon-btn"
+            className="icon-btn desktop-only"
             onClick={() => setTab('profile')}
             aria-label="User Profile"
             title={data.user_profile?.display_name || 'User Profile'}
@@ -1041,15 +1047,139 @@ export default function App() {
           </button>
 
           <button
-            className={`btn btn-sm ${data.kill_switch_active ? 'btn-danger' : ''}`}
+            className={`btn btn-sm desktop-only ${data.kill_switch_active ? 'btn-danger' : ''}`}
             onClick={() => setTab('safety')}
             title="View Risk & Safety / Emergency Stop"
           >
             <span className={`live-dot ${data.kill_switch_active ? 'halted' : ''}`} />
             {data.kill_switch_active ? 'Halted' : 'Active'}
           </button>
+
+          <button
+            type="button"
+            className="icon-btn mobile-only"
+            onClick={() => setMobileMenuOpen((v) => !v)}
+            aria-label="Open menu"
+            aria-expanded={mobileMenuOpen}
+          >
+            {mobileMenuOpen ? <X size={20} weight="bold" /> : <List size={20} weight="bold" />}
+          </button>
         </div>
       </header>
+
+      {mobileMenuOpen && (
+        <div className="mobile-drawer-backdrop" onClick={() => setMobileMenuOpen(false)}>
+          <div className="mobile-drawer" onClick={(e) => e.stopPropagation()}>
+            <div className="mobile-drawer-head">
+              <div className="brand">
+                <div className="brand-mark">
+                  <Pulse size={18} weight="bold" />
+                </div>
+                <span>Meridian</span>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label="Close menu"
+              >
+                <X size={18} weight="bold" />
+              </button>
+            </div>
+
+            <div className="mobile-drawer-status">
+              <span className="badge badge-ok">Testnet</span>
+              {standaloneMode && <span className="badge badge-muted">Horizon Direct</span>}
+              <button
+                type="button"
+                className={`btn btn-sm ${data.kill_switch_active ? 'btn-danger' : ''}`}
+                style={{ marginLeft: 'auto' }}
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setTab('safety');
+                }}
+              >
+                <span className={`live-dot ${data.kill_switch_active ? 'halted' : ''}`} />
+                {data.kill_switch_active ? 'Halted' : 'Active'}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-lime"
+              style={{ width: '100%', justifyContent: 'center', marginBottom: 16 }}
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setWalletModalOpen(true);
+              }}
+            >
+              <Wallet size={16} weight="bold" />
+              {activePortfolio?.account_id
+                ? `${activePortfolio.account_id.slice(0, 6)}...${activePortfolio.account_id.slice(-4)}`
+                : 'Connect Wallet'}
+            </button>
+
+            <div className="mobile-nav-label">Navigation</div>
+            <div className="mobile-nav-list">
+              {topNavItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`mobile-nav-item ${tab === item.id ? 'active' : ''}`}
+                  onClick={() => {
+                    setTab(item.id);
+                    setMobileMenuOpen(false);
+                  }}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="mobile-nav-label" style={{ marginTop: 16 }}>
+              Account
+            </div>
+            <div className="mobile-nav-list">
+              <button
+                type="button"
+                className={`mobile-nav-item ${tab === 'profile' ? 'active' : ''}`}
+                onClick={() => {
+                  setTab('profile');
+                  setMobileMenuOpen(false);
+                }}
+              >
+                <UserCircle size={18} weight="bold" />
+                <span>{data.user_profile?.display_name || 'Profile'}</span>
+              </button>
+              <button
+                type="button"
+                className={`mobile-nav-item ${tab === 'alerts' ? 'active' : ''}`}
+                onClick={() => {
+                  setTab('alerts');
+                  setMobileMenuOpen(false);
+                }}
+              >
+                <Gear size={18} weight="bold" />
+                <span>Alert Settings</span>
+              </button>
+              {(activePortfolio?.account_id || (profAuth && profAuth !== 'guest')) && (
+                <button
+                  type="button"
+                  className="mobile-nav-item danger"
+                  onClick={async () => {
+                    setMobileMenuOpen(false);
+                    await handleSignOut();
+                  }}
+                >
+                  <Power size={18} weight="bold" />
+                  <span>Disconnect &amp; Sign Out</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="workspace">
         <aside className="rail" aria-label="Quick Switch">
